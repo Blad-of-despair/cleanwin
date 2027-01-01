@@ -17,6 +17,7 @@ import (
 	"cleanwin/internal/apps"
 	"cleanwin/internal/cleaner"
 	"cleanwin/internal/fileops"
+	"cleanwin/internal/index"
 	"cleanwin/internal/report"
 	"cleanwin/internal/rules"
 	"cleanwin/internal/scanner"
@@ -40,6 +41,12 @@ func main() {
 		err = cmdScan(ctx, os.Args[2:])
 	case "apps":
 		err = cmdApps(ctx, os.Args[2:])
+	case "index":
+		err = cmdIndex(ctx, os.Args[2:])
+	case "projects":
+		err = cmdProjects(ctx, os.Args[2:])
+	case "tidy":
+		err = cmdTidy(ctx, os.Args[2:])
 	case "search":
 		err = cmdSearch(ctx, os.Args[2:])
 	case "categories":
@@ -76,8 +83,11 @@ func printUsage() {
 
 Usage:
   cleanwin scan [flags] [path]          Analyze disk usage and detect reclaimable bloat (read-only)
+  cleanwin index <build|status|clear>   Save/manage persistent drive index for instant search
   cleanwin apps [flags] [path]          Show installed apps with Reported vs Actual disk usage
-  cleanwin search [flags] <query> [dir] Fast in-memory file/folder search
+  cleanwin projects [flags] [path]      Find stale node_modules/target/.venv/dist project bloat
+  cleanwin tidy [flags] [path]          List empty directories and broken shortcuts (read-only)
+  cleanwin search [flags] <query> [dir] Fast in-memory file/folder search (reuses index if built)
   cleanwin categories [flags] [path]    Categorize disk usage into mutually exclusive buckets
   cleanwin dupes [flags] [path]         Find byte-identical duplicates (size -> partial -> SHA-256)
   cleanwin cp [flags] <src> <dst>       Multi-threaded fast file/folder copy
@@ -331,6 +341,8 @@ func cmdApps(ctx context.Context, args []string) error {
 	top := fs.Int("top", 25, "Number of apps to display (0 = all)")
 	sortBy := fs.String("sort", "actual", "Sort order: actual, reported, diff, or name")
 	includeSys := fs.Bool("all", false, "Include hidden Windows system components")
+	includeMSIX := fs.Bool("msix", false, "Also include Microsoft Store / MSIX packages")
+	fresh := fs.Bool("fresh", false, "Force live scan instead of reusing saved index")
 	jsonOut := fs.Bool("json", false, "Output structured JSON")
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
 		return err
@@ -350,22 +362,11 @@ func cmdApps(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *includeMSIX {
+		installed = append(installed, apps.ListAppxPackages()...)
+	}
 
-	sc, err := scanner.New(*backend, absRoot)
-	if err != nil {
-		return err
-	}
-	var progressCb func(scanner.ScanStats)
-	if !*jsonOut {
-		progressCb = func(st scanner.ScanStats) {
-			fmt.Fprintf(os.Stderr, "\rScanning... %d files | %d dirs | %s | %s   ",
-				st.Files, st.Dirs, report.FormatBytes(st.TotalBytes), report.FormatDuration(st.Elapsed))
-		}
-	}
-	tree, err := sc.Scan(ctx, absRoot, scanner.ScanOptions{Workers: *workers}, progressCb)
-	if !*jsonOut {
-		fmt.Fprintln(os.Stderr)
-	}
+	tree, err := loadOrScanTree(ctx, *backend, absRoot, *workers, *fresh, *jsonOut)
 	if err != nil {
 		return err
 	}
@@ -400,7 +401,33 @@ func scanTreeWithProgress(ctx context.Context, backend, root string, workers int
 	if !jsonOut {
 		fmt.Fprintln(os.Stderr)
 	}
+	if err != nil && sc.Name() == "ntfs-mft" && (backend == "" || strings.EqualFold(backend, "auto")) {
+		// Automatic safe fallback if elevated raw $MFT access fails.
+		sc = &scanner.WalkScanner{}
+		tree, err = sc.Scan(ctx, absRoot, scanner.ScanOptions{Workers: workers}, progressCb)
+		if !jsonOut {
+			fmt.Fprintln(os.Stderr)
+		}
+	}
 	return tree, err
+}
+
+func loadOrScanTree(ctx context.Context, backend, root string, workers int, fresh, jsonOut bool) (*scanner.Tree, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	if !fresh && (backend == "" || strings.EqualFold(backend, "auto")) {
+		idxPath := index.PathForRoot(index.DefaultDir(), absRoot)
+		if tree, meta, lErr := index.Load(idxPath); lErr == nil {
+			if !jsonOut {
+				fmt.Fprintf(os.Stderr, "Loaded cached index (%d files, built %s)\n",
+					meta.Files, meta.CreatedAt.Format("2006-01-02 15:04:05"))
+			}
+			return tree, nil
+		}
+	}
+	return scanTreeWithProgress(ctx, backend, absRoot, workers, jsonOut)
 }
 
 func parseByteSize(s string) (uint64, error) {
@@ -448,6 +475,7 @@ func cmdSearch(ctx context.Context, args []string) error {
 	kind := fs.String("type", "", "Filter by type: file or dir")
 	limit := fs.Int("limit", 50, "Maximum results to display")
 	matchPath := fs.Bool("path", false, "Match query against full path instead of filename only")
+	fresh := fs.Bool("fresh", false, "Force live scan instead of reusing saved index")
 	jsonOut := fs.Bool("json", false, "Output structured JSON")
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
 		return err
@@ -469,7 +497,7 @@ func cmdSearch(ctx context.Context, args []string) error {
 		return err
 	}
 
-	tree, err := scanTreeWithProgress(ctx, *backend, root, *workers, *jsonOut)
+	tree, err := loadOrScanTree(ctx, *backend, root, *workers, *fresh, *jsonOut)
 	if err != nil {
 		return err
 	}
@@ -495,6 +523,7 @@ func cmdCategories(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("categories", flag.ContinueOnError)
 	backend := fs.String("backend", "auto", "Scanner backend: auto, walk, or mft")
 	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
+	fresh := fs.Bool("fresh", false, "Force live scan instead of reusing saved index")
 	jsonOut := fs.Bool("json", false, "Output structured JSON")
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
 		return err
@@ -503,7 +532,7 @@ func cmdCategories(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		root = fs.Arg(0)
 	}
-	tree, err := scanTreeWithProgress(ctx, *backend, root, *workers, *jsonOut)
+	tree, err := loadOrScanTree(ctx, *backend, root, *workers, *fresh, *jsonOut)
 	if err != nil {
 		return err
 	}
@@ -521,6 +550,7 @@ func cmdDupes(ctx context.Context, args []string) error {
 	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
 	minSizeArg := fs.String("min-size", "1MB", "Minimum file size to compare (e.g. 1MB, 10MB)")
 	limit := fs.Int("top", 25, "Maximum duplicate groups to show (0 = all)")
+	fresh := fs.Bool("fresh", false, "Force live scan instead of reusing saved index")
 	jsonOut := fs.Bool("json", false, "Output structured JSON")
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
 		return err
@@ -534,7 +564,7 @@ func cmdDupes(ctx context.Context, args []string) error {
 		return err
 	}
 	start := time.Now()
-	tree, err := scanTreeWithProgress(ctx, *backend, root, *workers, *jsonOut)
+	tree, err := loadOrScanTree(ctx, *backend, root, *workers, *fresh, *jsonOut)
 	if err != nil {
 		return err
 	}
@@ -600,5 +630,129 @@ func cmdTransfer(ctx context.Context, args []string, move bool) error {
 		return report.WriteJSON(os.Stdout, rep)
 	}
 	report.WriteTransferText(os.Stdout, rep)
+	return nil
+}
+
+func cmdIndex(ctx context.Context, args []string) error {
+	sub := "status"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = strings.ToLower(args[0])
+		rest = args[1:]
+	}
+	fs := flag.NewFlagSet("index "+sub, flag.ContinueOnError)
+	backend := fs.String("backend", "auto", "Scanner backend: auto, walk, or mft")
+	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
+	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	if err := fs.Parse(reorderArgs(fs, rest)); err != nil {
+		return err
+	}
+	root := `C:\`
+	if fs.NArg() > 0 {
+		root = fs.Arg(0)
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	idxPath := index.PathForRoot(index.DefaultDir(), absRoot)
+
+	switch sub {
+	case "build":
+		start := time.Now()
+		tree, err := scanTreeWithProgress(ctx, *backend, absRoot, *workers, *jsonOut)
+		if err != nil {
+			return err
+		}
+		if err := index.Save(idxPath, tree); err != nil {
+			return err
+		}
+		meta, err := index.ReadMeta(idxPath)
+		if err != nil {
+			return err
+		}
+		if *jsonOut {
+			return report.WriteJSON(os.Stdout, meta)
+		}
+		fmt.Printf("Saved index for %s in %s (backend: %s | %d files, %d dirs)\nPath: %s\n",
+			absRoot, report.FormatDuration(time.Since(start)), tree.Backend, meta.Files, meta.Dirs, idxPath)
+		return nil
+	case "status":
+		meta, err := index.ReadMeta(idxPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				fmt.Printf("No index found for %s. Build one with: cleanwin index build %s\n", absRoot, absRoot)
+				return nil
+			}
+			return err
+		}
+		if *jsonOut {
+			return report.WriteJSON(os.Stdout, meta)
+		}
+		fmt.Printf("Index for %s\n  Built:   %s\n  Backend: %s\n  Entries: %d files, %d dirs (%s)\n  File:    %s\n",
+			meta.Root, meta.CreatedAt.Format("2006-01-02 15:04:05"), meta.Backend,
+			meta.Files, meta.Dirs, report.FormatBytes(meta.Bytes), meta.FilePath)
+		return nil
+	case "clear":
+		if err := os.Remove(idxPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		fmt.Printf("Cleared index for %s\n", absRoot)
+		return nil
+	default:
+		return fmt.Errorf("unknown index subcommand %q (expected build, status, or clear)", sub)
+	}
+}
+
+func cmdProjects(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("projects", flag.ContinueOnError)
+	backend := fs.String("backend", "auto", "Scanner backend: auto, walk, or mft")
+	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
+	olderThan := fs.Int("older-than", 14, "Mark artifacts older than N days as stale")
+	limit := fs.Int("top", 30, "Maximum project artifacts to show (0 = all)")
+	fresh := fs.Bool("fresh", false, "Force live scan instead of reusing saved index")
+	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		return err
+	}
+	root := `C:\`
+	if fs.NArg() > 0 {
+		root = fs.Arg(0)
+	}
+	tree, err := loadOrScanTree(ctx, *backend, root, *workers, *fresh, *jsonOut)
+	if err != nil {
+		return err
+	}
+	rep := fileops.FindProjectBloat(tree, *olderThan, time.Now())
+	if *jsonOut {
+		return report.WriteJSON(os.Stdout, rep)
+	}
+	report.WriteProjectsText(os.Stdout, rep, *limit)
+	return nil
+}
+
+func cmdTidy(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("tidy", flag.ContinueOnError)
+	backend := fs.String("backend", "auto", "Scanner backend: auto, walk, or mft")
+	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
+	limit := fs.Int("limit", 50, "Maximum items per category to display")
+	fresh := fs.Bool("fresh", false, "Force live scan instead of reusing saved index")
+	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		return err
+	}
+	root := `C:\`
+	if fs.NArg() > 0 {
+		root = fs.Arg(0)
+	}
+	tree, err := loadOrScanTree(ctx, *backend, root, *workers, *fresh, *jsonOut)
+	if err != nil {
+		return err
+	}
+	rep := fileops.FindTidyItems(tree, *limit)
+	if *jsonOut {
+		return report.WriteJSON(os.Stdout, rep)
+	}
+	report.WriteTidyText(os.Stdout, rep)
 	return nil
 }

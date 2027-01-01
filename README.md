@@ -29,9 +29,17 @@ go build -trimpath -ldflags="-s -w" -o cleanwin.exe ./cmd/cleanwin
 # Full-drive parallel Win32 scan (read-only; flags work before or after path)
 .\cleanwin.exe scan C:\ --top 15
 
-# Installed apps: Windows Reported vs Actual on-disk usage
+# Build a persistent drive index once, then search/analyze near-instantly
+.\cleanwin.exe index build C:\
+.\cleanwin.exe index status C:\
+
+# Installed apps: Windows Reported vs Actual on-disk usage (+ optional MSIX)
 .\cleanwin.exe apps --top 25
-.\cleanwin.exe apps --sort diff
+.\cleanwin.exe apps --msix --sort diff
+
+# Dev project bloat & tidy reports (read-only)
+.\cleanwin.exe projects C:\ --older-than 14
+.\cleanwin.exe tidy C:\Users
 
 # Fast file manager commands
 .\cleanwin.exe search "ollama" C:\Users

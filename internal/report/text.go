@@ -321,3 +321,44 @@ func WriteTransferText(w io.Writer, rep fileops.TransferReport) {
 		}
 	}
 }
+
+// WriteProjectsText renders dev-project build/dependency folders sorted largest-first.
+func WriteProjectsText(w io.Writer, rep fileops.ProjectsReport, limit int) {
+	fmt.Fprintf(w, "Dev project bloat under %s (%s total | %s stale >= %dd)\n\n",
+		rep.Root, FormatBytes(rep.TotalBytes), FormatBytes(rep.StaleBytes), rep.OlderThanDay)
+	if len(rep.Artifacts) == 0 {
+		fmt.Fprintln(w, "No project build/dependency folders found.")
+		return
+	}
+	fmt.Fprintf(w, "%-14s %9s %6s  %-7s  %s\n", "KIND", "SIZE", "AGE", "STATE", "PATH")
+	fmt.Fprintln(w, strings.Repeat("-", 96))
+	shown := rep.Artifacts
+	if limit > 0 && len(shown) > limit {
+		shown = shown[:limit]
+	}
+	for _, a := range shown {
+		state := "active"
+		if a.Stale {
+			state = "stale"
+		}
+		fmt.Fprintf(w, "%-14s %9s %5dd  %-7s  %s\n", a.Kind, FormatBytes(a.Size), a.AgeDays, state, a.Path)
+	}
+}
+
+// WriteTidyText renders empty directories and broken shortcuts (read-only).
+func WriteTidyText(w io.Writer, rep fileops.TidyReport) {
+	fmt.Fprintf(w, "Tidy report under %s (%d empty dirs | %d broken shortcuts)\n",
+		rep.Root, len(rep.EmptyDirs), len(rep.BrokenShortcuts))
+	if len(rep.EmptyDirs) > 0 {
+		fmt.Fprintln(w, "\nEMPTY DIRECTORIES")
+		for _, d := range rep.EmptyDirs {
+			fmt.Fprintf(w, "  %s\n", d)
+		}
+	}
+	if len(rep.BrokenShortcuts) > 0 {
+		fmt.Fprintln(w, "\nBROKEN SHORTCUTS")
+		for _, b := range rep.BrokenShortcuts {
+			fmt.Fprintf(w, "  %s  ->  %s\n", b.Path, b.Target)
+		}
+	}
+}
