@@ -63,7 +63,8 @@ type Rule struct {
 	Scope            string   `json:"scope"` // "path" or "npm_orphan"
 	Patterns         []string `json:"patterns"`
 	NameRegex        string   `json:"name_regex,omitempty"`
-	MatchType        string   `json:"match_type,omitempty"` // "any", "dir", "file"
+	RequireSibling   bool     `json:"require_sibling,omitempty"` // For npm_orphan: require matching real package dir alongside staging dir
+	MatchType        string   `json:"match_type,omitempty"`      // "any", "dir", "file"
 	MinAgeHours      int      `json:"min_age_hours,omitempty"`
 	Action           Action   `json:"action"`
 	ProcessGuard     []string `json:"process_guard,omitempty"`

@@ -44,10 +44,11 @@ func TestMatchNPMOrphansScopedAndAgeGuard(t *testing.T) {
 	scopedDir := filepath.Join(root, "@anthropic-ai")
 	orphanOld := filepath.Join(scopedDir, ".claude-code-RGUjEX2p")
 	orphanNew := filepath.Join(scopedDir, ".claude-code-NEW12345")
+	orphanNoSibling := filepath.Join(scopedDir, ".mystery-ABCD1234")
 	normalPkg := filepath.Join(scopedDir, "claude-code")
 	dotBin := filepath.Join(root, ".bin")
 
-	for _, d := range []string{orphanOld, orphanNew, normalPkg, dotBin} {
+	for _, d := range []string{orphanOld, orphanNew, orphanNoSibling, normalPkg, dotBin} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
@@ -58,6 +59,9 @@ func TestMatchNPMOrphansScopedAndAgeGuard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(orphanNew, "b.bin"), make([]byte, 256), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(orphanNoSibling, "c.bin"), make([]byte, 999), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(normalPkg, "index.js"), make([]byte, 1024), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +69,8 @@ func TestMatchNPMOrphansScopedAndAgeGuard(t *testing.T) {
 	past := time.Now().Add(-48 * time.Hour)
 	_ = os.Chtimes(filepath.Join(orphanOld, "a.bin"), past, past)
 	_ = os.Chtimes(orphanOld, past, past)
+	_ = os.Chtimes(filepath.Join(orphanNoSibling, "c.bin"), past, past)
+	_ = os.Chtimes(orphanNoSibling, past, past)
 
 	r := Rule{
 		ID:               "npm-orphaned-temp",
@@ -73,6 +79,7 @@ func TestMatchNPMOrphansScopedAndAgeGuard(t *testing.T) {
 		Scope:            "npm_orphan",
 		Patterns:         []string{root},
 		NameRegex:        `^\.[a-zA-Z0-9][a-zA-Z0-9._-]*-[A-Za-z0-9]{8}$`,
+		RequireSibling:   true,
 		MatchType:        "dir",
 		MinAgeHours:      24,
 		Action:           ActionRemoveDir,

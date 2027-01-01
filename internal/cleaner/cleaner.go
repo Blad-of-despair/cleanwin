@@ -205,9 +205,12 @@ func verifyTargetSafety(target, allowedRoot string) error {
 	cleanTarget := filepath.Clean(target)
 	cleanRoot := filepath.Clean(allowedRoot)
 
-	// Refuse drive roots unconditionally.
+	// Refuse drive roots and protected OS/user-data paths unconditionally.
 	if filepath.Dir(cleanTarget) == cleanTarget {
 		return fmt.Errorf("refusing to clean drive root %s", cleanTarget)
+	}
+	if blocked, reason := isProtectedPath(cleanTarget); blocked {
+		return fmt.Errorf("refusing protected %s (%s)", reason, cleanTarget)
 	}
 
 	fi, err := os.Lstat(cleanTarget)
@@ -226,9 +229,14 @@ func verifyTargetSafety(target, allowedRoot string) error {
 	if err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(strings.ToLower(absRoot), strings.ToLower(absTarget))
-	if err != nil || strings.HasPrefix(rel, "..") {
+	rel, err := filepath.Rel(normalizeWinPath(absRoot), normalizeWinPath(absTarget))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, `..\`) {
 		return fmt.Errorf("target %s escapes allowed root %s", cleanTarget, cleanRoot)
+	}
+
+	// Resolve symlinks/junctions on parent directories too so redirected paths cannot escape.
+	if err := verifyResolvedContainment(absTarget, absRoot); err != nil {
+		return err
 	}
 	return nil
 }

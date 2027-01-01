@@ -285,6 +285,9 @@ func matchNPMOrphans(ctx context.Context, r Rule, cutoff time.Time, now time.Tim
 		if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 			return
 		}
+		if r.RequireSibling && !hasMatchingSibling(candidate) {
+			return
+		}
 		summary, err := scanner.MeasureDir(ctx, candidate, time.Time{})
 		if err != nil {
 			return
@@ -349,4 +352,24 @@ func matchNPMOrphans(ctx context.Context, r Rule, cutoff time.Time, now time.Tim
 		}
 	}
 	return out, nil
+}
+
+// hasMatchingSibling derives the real package name from an npm staging directory
+// (e.g. ".claude-code-RGUjEX2p" -> "claude-code") and checks that it exists alongside it.
+func hasMatchingSibling(candidate string) bool {
+	base := filepath.Base(candidate)
+	if !strings.HasPrefix(base, ".") || len(base) <= 10 {
+		return false
+	}
+	stripped := base[1:]
+	if stripped[len(stripped)-9] != '-' {
+		return false
+	}
+	pkgName := stripped[:len(stripped)-9]
+	if pkgName == "" {
+		return false
+	}
+	sib := filepath.Join(filepath.Dir(candidate), pkgName)
+	fi, err := os.Stat(sib)
+	return err == nil && fi.IsDir()
 }

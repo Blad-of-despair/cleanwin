@@ -80,6 +80,7 @@
       "%ProgramFiles%\\nodejs\\node_modules"
     ],
     "name_regex": "^\\.[a-zA-Z0-9][a-zA-Z0-9._-]*-[A-Za-z0-9]{8}$",
+    "require_sibling": true,
     "match_type": "dir",
     "min_age_hours": 24,
     "action": "remove_dir",
@@ -261,6 +262,42 @@
     "min_age_hours": 0,
     "action": "remove_contents",
     "rebuild_note": "Downloaded ML model weights. Re-downloading can be very slow and large.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "ollama-models",
+    "name": "Ollama local LLM model blobs",
+    "tier": "review",
+    "scope": "path",
+    "patterns": [
+      "%USERPROFILE%\\.ollama\\models\\blobs"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "process_guard": [
+      "ollama.exe",
+      "ollama app.exe"
+    ],
+    "rebuild_note": "Local LLM weights. Prefer removing specific models with: ollama rm <model>",
+    "command_hint": "ollama list",
+    "enabled_by_default": true
+  },
+  {
+    "id": "chrome-optguide-model",
+    "name": "Chrome on-device AI model (OptGuide)",
+    "tier": "review",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\OptGuideOnDeviceModel"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "process_guard": [
+      "chrome.exe"
+    ],
+    "rebuild_note": "Chrome local Gemini Nano weights. Chrome may re-download it if on-device AI features remain enabled.",
     "enabled_by_default": true
   }
 ]

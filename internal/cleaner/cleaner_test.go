@@ -105,3 +105,43 @@ func TestVerifyTargetSafetyBlocksEscape(t *testing.T) {
 		t.Fatalf("expected escape error for %s outside %s", other, root)
 	}
 }
+
+func TestIsProtectedPathBlocksSystemAndUserRoots(t *testing.T) {
+	cases := []string{
+		`C:\`,
+		`C:\Windows`,
+		`C:\Windows\System32`,
+		`C:\Windows\System32\drivers`,
+		`C:\Windows\Installer`,
+		`C:\Program Files`,
+		`C:\Program Files (x86)`,
+	}
+	if up := os.Getenv("USERPROFILE"); up != "" {
+		cases = append(cases,
+			up,
+			filepath.Join(up, "Documents"),
+			filepath.Join(up, "Documents", "MyProject"),
+			filepath.Join(up, "Desktop"),
+			filepath.Join(up, "Downloads"),
+		)
+	}
+	for _, p := range cases {
+		if blocked, reason := isProtectedPath(p); !blocked {
+			t.Errorf("expected %q to be protected, but it was allowed", p)
+		} else if reason == "" {
+			t.Errorf("expected non-empty reason for protected path %q", p)
+		}
+	}
+
+	// Explicitly scoped temp/cache subdirectories should remain cleanable.
+	allowed := []string{}
+	if la := os.Getenv("LOCALAPPDATA"); la != "" {
+		allowed = append(allowed, filepath.Join(la, "Temp"), filepath.Join(la, "npm-cache"))
+	}
+	allowed = append(allowed, `C:\Program Files\nodejs\node_modules\@scope\.pkg-12345678`)
+	for _, p := range allowed {
+		if blocked, reason := isProtectedPath(p); blocked {
+			t.Errorf("expected %q to be allowed, got blocked: %s", p, reason)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"cleanwin/internal/analyzer"
+	"cleanwin/internal/apps"
 	"cleanwin/internal/cleaner"
 	"cleanwin/internal/rules"
 	"cleanwin/internal/scanner"
@@ -198,4 +199,53 @@ func WriteRulesText(w io.Writer, list []rules.Rule) {
 			fmt.Fprintf(w, "%-24s %-8s %-16s %6s  Hint: %s\n", "", "", "", "", r.CommandHint)
 		}
 	}
+}
+
+// WriteAppsText renders a Reported vs Actual storage usage table for installed apps.
+func WriteAppsText(w io.Writer, rep apps.Report, limit int) {
+	secs := float64(rep.ElapsedMs) / 1000.0
+	fmt.Fprintf(w, "Analyzed %d installed apps in %.2fs (root: %s)\n", rep.AppCount, secs, rep.Root)
+	fmt.Fprintf(w, "Totals: %s reported by Windows | %s actual detected on disk | %d apps had no size reported\n\n",
+		FormatBytes(rep.TotalReported), FormatBytes(rep.TotalActual), rep.MissingReports)
+
+	fmt.Fprintf(w, "%-34s %10s %10s %11s  %s\n", "APPLICATION", "REPORTED", "ACTUAL", "DIFF", "BREAKDOWN")
+	fmt.Fprintln(w, strings.Repeat("-", 98))
+
+	shown := rep.Apps
+	if limit > 0 && len(shown) > limit {
+		shown = shown[:limit]
+	}
+	for _, a := range shown {
+		name := a.Name
+		if len(name) > 34 {
+			name = name[:31] + "..."
+		}
+		repStr := FormatBytes(a.ReportedBytes)
+		if a.ReportedBytes == 0 {
+			repStr = "(none)"
+		}
+		diffStr := formatSignedBytes(a.DiffBytes)
+		var parts []string
+		if a.ProgramBytes > 0 {
+			parts = append(parts, "prog "+FormatBytes(a.ProgramBytes))
+		}
+		if a.DataBytes > 0 {
+			parts = append(parts, "data "+FormatBytes(a.DataBytes))
+		}
+		bd := strings.Join(parts, " + ")
+		if bd == "" {
+			bd = "(no matching path)"
+		}
+		fmt.Fprintf(w, "%-34s %10s %10s %11s  %s\n", name, repStr, FormatBytes(a.ActualBytes), diffStr, bd)
+	}
+}
+
+func formatSignedBytes(d int64) string {
+	if d == 0 {
+		return "0 B"
+	}
+	if d > 0 {
+		return "+" + FormatBytes(uint64(d))
+	}
+	return "-" + FormatBytes(uint64(-d))
 }

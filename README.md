@@ -23,11 +23,15 @@ Dry-run is always the default. Pass `--apply` to delete.
 # Build a single stripped binary
 go build -trimpath -ldflags="-s -w" -o cleanwin.exe ./cmd/cleanwin
 
-# Targeted bloat scan (< 1s, read-only)
+# Targeted bloat scan (parallel Win32, read-only)
 .\cleanwin.exe scan --quick
 
-# Full-drive parallel Win32 scan (read-only)
+# Full-drive parallel Win32 scan (read-only; flags work before or after path)
 .\cleanwin.exe scan C:\ --top 15
+
+# Installed apps: Windows Reported vs Actual on-disk usage
+.\cleanwin.exe apps --top 25
+.\cleanwin.exe apps --sort diff
 
 # Preview safe cleanup (dry-run)
 .\cleanwin.exe clean --tier safe
@@ -50,7 +54,8 @@ Every command supports `--json` for scripting and future UI integration.
 - `internal/scanner/` — `Scanner` interface, flat parent-indexed `Tree`, parallel `FindFirstFileExW` backend (`walk_win.go`), and elevated NTFS `$MFT` backend slot (`mft_win.go`, phase 2)
 - `internal/rules/` — embedded `rules.json` catalog (`go:embed`), optional JSON override merge (`--rules`), env expansion, age/process guards, scoped npm-orphan matcher
 - `internal/analyzer/` — top directories, largest files, and extension rollups
-- `internal/cleaner/` — dry-run planner, pre-flight canonical path & reparse guards, locked-file skipping, Recycle Bin (`SHFileOperationW`), JSON audit log
+- `internal/apps/` — Registry Uninstall reader (`HKLM`/`WOW6432Node`/`HKCU`) + in-memory `Tree` correlation for actual per-app disk usage
+- `internal/cleaner/` — dry-run planner, hardcoded OS/user-folder denylist, `EvalSymlinks` parent junction check, locked-file skipping, Recycle Bin (`SHFileOperationW`), JSON audit log
 - `internal/report/` — human text formatter and JSON serializer
 
 See [docs/core-engine-design.md](docs/core-engine-design.md) for full design notes.

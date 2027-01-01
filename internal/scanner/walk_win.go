@@ -381,50 +381,175 @@ func MeasureDir(ctx context.Context, root string, cutoff time.Time) (DirSummary,
 		return summary, nil
 	}
 
-	stack := []string{root}
-	for len(stack) > 0 {
-		if err := ctx.Err(); err != nil {
-			return summary, err
-		}
-		dir := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
+	workers := defaultWorkers(0)
+	if workers > 16 {
+		workers = 16
+	}
 
-		entries, readErr := findDirEntries(dir)
-		if readErr != nil {
-			summary.DeniedDirs++
-			continue
+	var (
+		mu         sync.Mutex
+		cond       = sync.NewCond(&mu)
+		queue      = []string{root}
+		active     int
+		stopped    bool
+		totalBytes atomic.Uint64
+		fileCount  atomic.Uint64
+		dirCount   atomic.Uint64
+		deniedDirs atomic.Uint64
+		skipFiles  atomic.Uint64
+		skipBytes  atomic.Uint64
+		cloudFiles atomic.Uint64
+		newestNano atomic.Int64
+		oldestNano atomic.Int64
+	)
+
+	updateModRange := func(modNano int64) {
+		if modNano == 0 {
+			return
 		}
-		for i := range entries {
-			d := &entries[i]
-			name := syscall.UTF16ToString(d.FileName[:])
-			attrs := d.FileAttributes
-			mod := time.Unix(0, d.LastWriteTime.Nanoseconds())
-			if summary.NewestMod.IsZero() || mod.After(summary.NewestMod) {
-				summary.NewestMod = mod
+		for {
+			cur := newestNano.Load()
+			if cur >= modNano || newestNano.CompareAndSwap(cur, modNano) {
+				break
 			}
-			if summary.OldestMod.IsZero() || mod.Before(summary.OldestMod) {
-				summary.OldestMod = mod
+		}
+		for {
+			cur := oldestNano.Load()
+			if (cur != 0 && cur <= modNano) || oldestNano.CompareAndSwap(cur, modNano) {
+				break
 			}
-			if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-				summary.DirCount++
-				if !isReparsePoint(attrs) {
-					stack = append(stack, filepath.Join(dir, name))
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			mu.Lock()
+			stopped = true
+			cond.Broadcast()
+			mu.Unlock()
+		case <-done:
+		}
+	}()
+
+	cutoffNano := int64(0)
+	if !cutoff.IsZero() {
+		cutoffNano = cutoff.UnixNano()
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				for len(queue) == 0 && active > 0 && !stopped {
+					cond.Wait()
 				}
-				continue
+				if stopped || (len(queue) == 0 && active == 0) {
+					cond.Broadcast()
+					mu.Unlock()
+					return
+				}
+				dir := queue[0]
+				queue = queue[1:]
+				active++
+				mu.Unlock()
+
+				entries, readErr := findDirEntries(dir)
+				if readErr != nil {
+					deniedDirs.Add(1)
+					mu.Lock()
+					active--
+					if len(queue) == 0 && active == 0 {
+						cond.Broadcast()
+					}
+					mu.Unlock()
+					continue
+				}
+
+				var subdirs []string
+				var tb, fc, dc, sf, sb, cf uint64
+				var localNew, localOld int64
+				for i := range entries {
+					d := &entries[i]
+					name := syscall.UTF16ToString(d.FileName[:])
+					attrs := d.FileAttributes
+					modNano := d.LastWriteTime.Nanoseconds()
+					if modNano > localNew {
+						localNew = modNano
+					}
+					if localOld == 0 || modNano < localOld {
+						localOld = modNano
+					}
+					if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+						dc++
+						if !isReparsePoint(attrs) {
+							subdirs = append(subdirs, filepath.Join(dir, name))
+						}
+						continue
+					}
+					fc++
+					if isCloudPlaceholder(attrs) {
+						cf++
+						continue
+					}
+					sz := entrySize(d)
+					if cutoffNano != 0 && modNano >= cutoffNano {
+						sf++
+						sb += sz
+					} else {
+						tb += sz
+					}
+				}
+
+				totalBytes.Add(tb)
+				fileCount.Add(fc)
+				dirCount.Add(dc)
+				skipFiles.Add(sf)
+				skipBytes.Add(sb)
+				cloudFiles.Add(cf)
+				if localNew > 0 {
+					updateModRange(localNew)
+				}
+				if localOld > 0 {
+					updateModRange(localOld)
+				}
+
+				mu.Lock()
+				if len(subdirs) > 0 {
+					queue = append(queue, subdirs...)
+				}
+				active--
+				if len(subdirs) > 0 || (len(queue) == 0 && active == 0) {
+					cond.Broadcast()
+				}
+				mu.Unlock()
 			}
-			summary.FileCount++
-			if isCloudPlaceholder(attrs) {
-				summary.CloudFiles++
-				continue
-			}
-			sz := entrySize(d)
-			if !cutoff.IsZero() && !mod.Before(cutoff) {
-				summary.SkippedFiles++
-				summary.SkippedBytes += sz
-			} else {
-				summary.TotalBytes += sz
-			}
-		}
+		}()
+	}
+
+	wg.Wait()
+	close(done)
+
+	if err := ctx.Err(); err != nil {
+		return summary, err
+	}
+
+	summary.TotalBytes = totalBytes.Load()
+	summary.FileCount = fileCount.Load()
+	summary.DirCount = dirCount.Load()
+	summary.DeniedDirs = deniedDirs.Load()
+	summary.SkippedFiles = skipFiles.Load()
+	summary.SkippedBytes = skipBytes.Load()
+	summary.CloudFiles = cloudFiles.Load()
+	if n := newestNano.Load(); n > 0 {
+		summary.NewestMod = time.Unix(0, n)
+	}
+	if o := oldestNano.Load(); o > 0 {
+		summary.OldestMod = time.Unix(0, o)
 	}
 	return summary, nil
 }
