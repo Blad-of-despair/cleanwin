@@ -137,3 +137,23 @@ export const MinIcon = () => (
 export const MaxIcon = () => (
   <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1"><rect x="1.2" y="1.2" width="7.6" height="7.6" /></svg>
 );
+
+export const PhoneIcon: React.FC<IconProps> = ({ size = 34 }) => (
+  <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
+    <rect x="11" y="4" width="18" height="32" rx="3.2" fill="#4f5862" stroke="#85929f" strokeWidth="1" />
+    <rect x="13" y="7.5" width="14" height="23" rx="1.4" fill="#1e2a38" />
+    <rect x="13" y="7.5" width="14" height="10" rx="1.4" fill="#2e6da4" opacity="0.45" />
+    <rect x="17.5" y="5.6" width="5" height="0.9" rx="0.45" fill="#9fb0c0" />
+    <circle cx="20" cy="33.2" r="1.2" fill="#9fb0c0" />
+  </svg>
+);
+
+export const NetworkDriveIcon: React.FC<IconProps & { disconnected?: boolean }> = ({ size = 34, disconnected }) => (
+  <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
+    <rect x="5" y="11" width="30" height="14" rx="2.5" fill={disconnected ? '#5c5f63' : '#7c8794'} />
+    <path d="M8 11h24l2 8H6l2-8Z" fill={disconnected ? '#7c8085' : '#b4bec9'} />
+    <rect x="5" y="19" width="30" height="6" rx="2" fill="#485059" />
+    <path d="M20 25v6M11 31h18" stroke={disconnected ? '#9a9a9a' : '#4cc2ff'} strokeWidth="2.2" strokeLinecap="round" />
+    <circle cx="20" cy="31" r="2.2" fill={disconnected ? '#e05252' : '#4cc2ff'} />
+  </svg>
+);

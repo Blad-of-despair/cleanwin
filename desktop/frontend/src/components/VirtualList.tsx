@@ -16,6 +16,10 @@ interface FolderTableProps {
   onSort: (key: SortKey) => void;
   onSelect: (path: string, multi: boolean) => void;
   onOpen: (item: DirItem) => void;
+  onItemContextMenu?: (e: React.MouseEvent, item: DirItem) => void;
+  onBgContextMenu?: (e: React.MouseEvent) => void;
+  onDropOnFolder?: (destFolder: string, sources: string[], move: boolean) => void;
+  readOnly?: boolean;
 }
 
 export const FolderTable: React.FC<FolderTableProps> = ({
@@ -26,10 +30,15 @@ export const FolderTable: React.FC<FolderTableProps> = ({
   onSort,
   onSelect,
   onOpen,
+  onItemContextMenu,
+  onBgContextMenu,
+  onDropOnFolder,
+  readOnly,
 }) => {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(520);
+  const [dropTarget, setDropTarget] = useState('');
 
   const sorted = useMemo(() => {
     const copy = [...items];
@@ -71,6 +80,13 @@ export const FolderTable: React.FC<FolderTableProps> = ({
       <div
         ref={bodyRef}
         className="table-body"
+        onContextMenu={(e) => {
+          if ((e.target as HTMLElement).closest('.vrow')) return;
+          if (onBgContextMenu) {
+            e.preventDefault();
+            onBgContextMenu(e);
+          }
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
           setScrollTop(el.scrollTop);
@@ -81,13 +97,53 @@ export const FolderTable: React.FC<FolderTableProps> = ({
           {slice.map((item, offset) => {
             const idx = startIdx + offset;
             const isSel = selected.has(item.path);
+            const isDrop = dropTarget === item.path;
             return (
               <div
                 key={item.path}
-                className={`vrow cols-folder${isSel ? ' selected' : ''}${item.hidden ? ' hidden-item' : ''}`}
+                draggable={!readOnly}
+                className={`vrow cols-folder${isSel ? ' selected' : ''}${item.hidden ? ' hidden-item' : ''}${isDrop ? ' drop-target' : ''}`}
                 style={{ top: idx * ROW_HEIGHT }}
                 onClick={(e) => onSelect(item.path, e.ctrlKey || e.metaKey)}
                 onDoubleClick={() => onOpen(item)}
+                onContextMenu={(e) => {
+                  if (onItemContextMenu) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!selected.has(item.path)) onSelect(item.path, false);
+                    onItemContextMenu(e, item);
+                  }
+                }}
+                onDragStart={(e) => {
+                  if (readOnly) return;
+                  const payload = selected.has(item.path) ? Array.from(selected) : [item.path];
+                  e.dataTransfer.setData('application/x-cleanwin-paths', JSON.stringify(payload));
+                  e.dataTransfer.effectAllowed = 'copyMove';
+                }}
+                onDragOver={(e) => {
+                  if (readOnly || !item.is_dir || !onDropOnFolder) return;
+                  if (e.dataTransfer.types.includes('application/x-cleanwin-paths')) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = e.shiftKey ? 'move' : 'copy';
+                    if (dropTarget !== item.path) setDropTarget(item.path);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dropTarget === item.path) setDropTarget('');
+                }}
+                onDrop={(e) => {
+                  setDropTarget('');
+                  if (readOnly || !item.is_dir || !onDropOnFolder) return;
+                  const raw = e.dataTransfer.getData('application/x-cleanwin-paths');
+                  if (!raw) return;
+                  e.preventDefault();
+                  try {
+                    const sources = JSON.parse(raw) as string[];
+                    onDropOnFolder(item.path, sources, e.shiftKey);
+                  } catch {
+                    /* ignore */
+                  }
+                }}
               >
                 <div className="cell-name">
                   {item.is_dir ? <FolderIcon size={16} /> : <FileGlyph ext={item.ext} size={16} />}
@@ -115,9 +171,10 @@ interface SearchTableProps {
   selected: Set<string>;
   onSelect: (path: string, multi: boolean) => void;
   onOpenHit: (hit: SearchHit) => void;
+  onHitContextMenu?: (e: React.MouseEvent, hit: SearchHit) => void;
 }
 
-export const SearchTable: React.FC<SearchTableProps> = ({ hits, selected, onSelect, onOpenHit }) => {
+export const SearchTable: React.FC<SearchTableProps> = ({ hits, selected, onSelect, onOpenHit, onHitContextMenu }) => {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(520);
 
@@ -151,6 +208,14 @@ export const SearchTable: React.FC<SearchTableProps> = ({ hits, selected, onSele
                 style={{ top: idx * ROW_HEIGHT }}
                 onClick={(e) => onSelect(hit.path, e.ctrlKey || e.metaKey)}
                 onDoubleClick={() => onOpenHit(hit)}
+                onContextMenu={(e) => {
+                  if (onHitContextMenu) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!selected.has(hit.path)) onSelect(hit.path, false);
+                    onHitContextMenu(e, hit);
+                  }
+                }}
               >
                 <div className="cell-name">
                   {hit.is_dir ? <FolderIcon size={16} /> : <FileGlyph ext={ext} size={16} />}

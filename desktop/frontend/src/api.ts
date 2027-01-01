@@ -6,9 +6,12 @@ import type {
   DirItem,
   DriveInfo,
   DupeReport,
+  ItemProperties,
   ProjectsReport,
   QuickBloatSummary,
   SearchResult,
+  ShellDevice,
+  TextFileContent,
   TidyReport,
   TransferReq,
 } from './types';
@@ -19,8 +22,18 @@ interface WailsAppBridge {
   WindowClose(): Promise<void>;
   GetAppInfo(): Promise<AppInfo>;
   ListDrives(): Promise<DriveInfo[]>;
+  ListShellDevices(): Promise<ShellDevice[]>;
+  ListShellFolder(shellPath: string): Promise<DirItem[]>;
   ListDir(path: string): Promise<DirItem[]>;
   OpenPath(path: string): Promise<void>;
+  OpenInExplorer(path: string): Promise<void>;
+  OpenWithDialog(path: string): Promise<void>;
+  OpenNativeProperties(path: string): Promise<void>;
+  OpenTerminal(dir: string): Promise<void>;
+  GetProperties(path: string): Promise<ItemProperties>;
+  ComputeFileHash(path: string): Promise<string>;
+  ReadTextFile(path: string): Promise<TextFileContent>;
+  WriteTextFile(path: string, content: string): Promise<void>;
   RevealInExplorer(path: string): Promise<void>;
   CreateFolder(parent: string, name: string): Promise<string>;
   RenameItem(oldPath: string, newName: string): Promise<string>;
@@ -62,8 +75,18 @@ export const api = {
   close: () => getApp().WindowClose(),
   getAppInfo: () => getApp().GetAppInfo(),
   listDrives: () => getApp().ListDrives(),
+  listShellDevices: () => getApp().ListShellDevices(),
+  listShellFolder: (shellPath: string) => getApp().ListShellFolder(shellPath),
   listDir: (path: string) => getApp().ListDir(path),
   openPath: (path: string) => getApp().OpenPath(path),
+  openInExplorer: (path: string) => getApp().OpenInExplorer(path),
+  openWithDialog: (path: string) => getApp().OpenWithDialog(path),
+  openNativeProperties: (path: string) => getApp().OpenNativeProperties(path),
+  openTerminal: (dir: string) => getApp().OpenTerminal(dir),
+  getProperties: (path: string) => getApp().GetProperties(path),
+  computeFileHash: (path: string) => getApp().ComputeFileHash(path),
+  readTextFile: (path: string) => getApp().ReadTextFile(path),
+  writeTextFile: (path: string, content: string) => getApp().WriteTextFile(path, content),
   revealInExplorer: (path: string) => getApp().RevealInExplorer(path),
   createFolder: (parent: string, name: string) => getApp().CreateFolder(parent, name),
   renameItem: (oldPath: string, newName: string) => getApp().RenameItem(oldPath, newName),

@@ -251,12 +251,17 @@ func (a *App) ListDrives() []DriveInfo {
 		}
 
 		var freeAvail, total, totalFree uint64
-		_ = windows.GetDiskFreeSpaceEx(rootPtr, &freeAvail, &total, &totalFree)
+		spaceErr := windows.GetDiskFreeSpaceEx(rootPtr, &freeAvail, &total, &totalFree)
 		var used uint64
 		var pct float64
-		if total > 0 {
+		if spaceErr == nil && total > 0 {
 			used = total - freeAvail
 			pct = float64(used) * 100 / float64(total)
+		} else if dt == windows.DRIVE_REMOTE {
+			typeName = "Disconnected Network Drive"
+			if unc := remoteUNCForDrive(letter); unc != "" {
+				label = unc
+			}
 		}
 
 		d := DriveInfo{

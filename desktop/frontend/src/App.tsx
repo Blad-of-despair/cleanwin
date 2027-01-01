@@ -23,7 +23,9 @@ import {
   MaxIcon,
   MinIcon,
   NavIcon,
+  NetworkDriveIcon,
   PasteIcon,
+  PhoneIcon,
   PlusIcon,
   RefreshIcon,
   RenameIcon,
@@ -33,6 +35,8 @@ import {
   UpIcon,
 } from './icons';
 import { FolderTable, SearchTable, SortKey } from './components/VirtualList';
+import { ContextMenu, ContextMenuItem } from './components/ContextMenu';
+import { EditorModal, isEditableFile, PropertiesModal } from './components/OverlayModals';
 import {
   AppsView,
   CategoriesView,
@@ -47,6 +51,7 @@ import type {
   DriveInfo,
   QuickBloatSummary,
   SearchHit,
+  ShellDevice,
   TabState,
   TransferEvent,
   ViewKind,
@@ -65,7 +70,7 @@ function makeTab(view: ViewKind = 'thispc', path = ''): TabState {
   };
 }
 
-function tabTitle(t: TabState, drives: DriveInfo[]): string {
+function tabTitle(t: TabState, drives: DriveInfo[], shellDevices: ShellDevice[]): string {
   switch (t.view) {
     case 'thispc':
       return 'This PC';
@@ -83,6 +88,11 @@ function tabTitle(t: TabState, drives: DriveInfo[]): string {
       return 'Categories';
     case 'tidy':
       return 'Tidy';
+    case 'shellfolder': {
+      const dev = shellDevices.find((d) => d.path === t.path);
+      if (dev) return dev.name;
+      return baseNameOf(t.path) || 'Device';
+    }
     case 'folder': {
       const rootMatch = drives.find((d) => d.root.toLowerCase() === t.path.toLowerCase());
       if (rootMatch) return `${rootMatch.label} (${rootMatch.letter}:)`;
@@ -95,6 +105,7 @@ export const App: React.FC = () => {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [drives, setDrives] = useState<DriveInfo[]>([]);
+  const [shellDevices, setShellDevices] = useState<ShellDevice[]>([]);
   const [bloat, setBloat] = useState<QuickBloatSummary | null>(null);
 
   const [tabs, setTabs] = useState<TabState[]>(() => [makeTab('thispc')]);
@@ -103,6 +114,7 @@ export const App: React.FC = () => {
 
   const [dirItems, setDirItems] = useState<DirItem[]>([]);
   const [dirError, setDirError] = useState('');
+  const [dirLoading, setDirLoading] = useState(false);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchMeta, setSearchMeta] = useState<{ total: number; ms: number; error: string }>({
     total: 0,
@@ -122,7 +134,11 @@ export const App: React.FC = () => {
   const [txEngine, setTxEngine] = useState<'win32' | 'robocopy'>('win32');
   const [transfers, setTransfers] = useState<TransferEvent[]>([]);
   const [indexingMsg, setIndexingMsg] = useState('');
+  const [dropNavKey, setDropNavKey] = useState('');
 
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [editorPath, setEditorPath] = useState<string | null>(null);
+  const [propsPath, setPropsPath] = useState<string | null>(null);
   const [modal, setModal] = useState<
     | null
     | { kind: 'newfolder' }
@@ -136,6 +152,11 @@ export const App: React.FC = () => {
   const refreshDrives = useCallback(async () => {
     try {
       setDrives(await api.listDrives());
+    } catch {
+      /* ignore */
+    }
+    try {
+      setShellDevices(await api.listShellDevices());
     } catch {
       /* ignore */
     }
@@ -163,6 +184,34 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  const loadFolder = useCallback(async (path: string) => {
+    setDirError('');
+    setDirLoading(true);
+    try {
+      const items = await api.listDir(path);
+      setDirItems(items);
+    } catch (e) {
+      setDirItems([]);
+      setDirError(String(e));
+    } finally {
+      setDirLoading(false);
+    }
+  }, []);
+
+  const loadShellFolder = useCallback(async (shellPath: string) => {
+    setDirError('');
+    setDirLoading(true);
+    try {
+      const items = await api.listShellFolder(shellPath);
+      setDirItems(items);
+    } catch (e) {
+      setDirItems([]);
+      setDirError(String(e));
+    } finally {
+      setDirLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const offs = [
       onEvent<TransferEvent>('transfer:progress', (ev) => {
@@ -189,35 +238,26 @@ export const App: React.FC = () => {
       onEvent<{ root: string; files: number }>('index:progress', (ev) => {
         setIndexingMsg(`Indexing ${ev.root} (${ev.files.toLocaleString()} files)...`);
       }),
-      onEvent<{ root: string; files?: number; error?: string }>('index:done', (ev) => {
+      onEvent<{ root: string; error?: string }>('index:done', (ev) => {
         setIndexingMsg(ev.error ? `Index failed: ${ev.error}` : '');
         void refreshDrives();
       }),
     ];
     return () => offs.forEach((off) => off());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab.view, activeTab.path, refreshDrives]);
-
-  const loadFolder = useCallback(async (path: string) => {
-    setDirError('');
-    try {
-      const items = await api.listDir(path);
-      setDirItems(items);
-    } catch (e) {
-      setDirItems([]);
-      setDirError(String(e));
-    }
-  }, []);
+  }, [activeTab.view, activeTab.path, refreshDrives, loadFolder]);
 
   useEffect(() => {
     setSelected(new Set());
     if (activeTab.view === 'folder') {
       void loadFolder(activeTab.path);
       setSearchDraft('');
+    } else if (activeTab.view === 'shellfolder') {
+      void loadShellFolder(activeTab.path);
+      setSearchDraft('');
     } else if (activeTab.view === 'search') {
       setSearchDraft(activeTab.searchQuery);
     }
-  }, [activeTab.id, activeTab.view, activeTab.path, activeTab.searchQuery, loadFolder]);
+  }, [activeTab.id, activeTab.view, activeTab.path, activeTab.searchQuery, loadFolder, loadShellFolder]);
 
   const navigate = useCallback(
     (view: ViewKind, path = '', searchQuery = '', searchRoot = '') => {
@@ -231,7 +271,7 @@ export const App: React.FC = () => {
             view,
             path,
             searchQuery,
-            searchRoot: searchRoot || (path ? driveRootOf(path) : t.searchRoot),
+            searchRoot: searchRoot || (view === 'folder' && path ? driveRootOf(path) : t.searchRoot),
             history: nextHist,
             historyIdx: nextHist.length - 1,
           };
@@ -278,6 +318,10 @@ export const App: React.FC = () => {
   };
 
   const goUp = () => {
+    if (activeTab.view === 'shellfolder') {
+      goBack();
+      return;
+    }
     if (activeTab.view !== 'folder') return;
     const p = parentDirOf(activeTab.path);
     if (!p) navigate('thispc');
@@ -327,22 +371,196 @@ export const App: React.FC = () => {
     });
   };
 
-  const handlePaste = async () => {
-    if (!clipboard || activeTab.view !== 'folder') return;
+  const startDropTransfer = async (destFolder: string, sources: string[], move: boolean) => {
+    if (!sources.length) return;
     try {
       await api.startTransfer({
-        sources: clipboard.paths,
-        dest_dir: activeTab.path,
-        move: clipboard.cut,
+        sources,
+        dest_dir: destFolder,
+        move,
         engine: txEngine,
         conflict: 'skip',
         workers: 16,
         verify: false,
       });
-      if (clipboard.cut) setClipboard(null);
     } catch (e) {
       setDirError(String(e));
     }
+  };
+
+  const handlePaste = async () => {
+    if (!clipboard || activeTab.view !== 'folder') return;
+    await startDropTransfer(activeTab.path, clipboard.paths, clipboard.cut);
+    if (clipboard.cut) setClipboard(null);
+  };
+
+  const copyPathsToClipboard = (paths: string[]) => {
+    void navigator.clipboard?.writeText(paths.join('\n')).catch(() => {});
+  };
+
+  const openFileMenu = (e: React.MouseEvent, target: { path: string; name: string; is_dir: boolean }) => {
+    const targets = selected.has(target.path) ? Array.from(selected) : [target.path];
+    const editable = !target.is_dir && isEditableFile(target.name);
+    const items: ContextMenuItem[] = [
+      {
+        id: 'open',
+        label: 'Open',
+        shortcut: 'Enter',
+        onSelect: () => {
+          if (target.is_dir) navigate('folder', target.path);
+          else void api.openPath(target.path);
+        },
+      },
+      ...(!target.is_dir
+        ? [
+            {
+              id: 'openwith',
+              label: 'Open with...',
+              onSelect: () => void api.openWithDialog(target.path),
+            },
+          ]
+        : []),
+      ...(editable
+        ? [
+            {
+              id: 'edit',
+              label: 'Edit',
+              onSelect: () => setEditorPath(target.path),
+            },
+          ]
+        : []),
+      {
+        id: 'cut',
+        label: 'Cut',
+        shortcut: 'Ctrl+X',
+        dividerBefore: true,
+        onSelect: () => setClipboard({ paths: targets, cut: true }),
+      },
+      {
+        id: 'copy',
+        label: 'Copy',
+        shortcut: 'Ctrl+C',
+        onSelect: () => setClipboard({ paths: targets, cut: false }),
+      },
+      {
+        id: 'copypath',
+        label: 'Copy as path',
+        shortcut: 'Ctrl+Shift+C',
+        onSelect: () => copyPathsToClipboard(targets),
+      },
+      ...(activeTab.view === 'folder' && clipboard
+        ? [
+            {
+              id: 'paste',
+              label: 'Paste',
+              shortcut: 'Ctrl+V',
+              onSelect: () => void handlePaste(),
+            },
+          ]
+        : []),
+      {
+        id: 'rename',
+        label: 'Rename',
+        shortcut: 'F2',
+        dividerBefore: true,
+        disabled: targets.length !== 1,
+        onSelect: () => {
+          setModalInput(baseNameOf(target.path));
+          setModal({ kind: 'rename', path: target.path, current: baseNameOf(target.path) });
+        },
+      },
+      {
+        id: 'delete',
+        label: 'Delete',
+        shortcut: 'Del',
+        danger: true,
+        onSelect: () => setModal({ kind: 'delete', paths: targets }),
+      },
+      {
+        id: 'reveal',
+        label: 'Show in File Explorer',
+        dividerBefore: true,
+        onSelect: () => void api.revealInExplorer(target.path),
+      },
+      {
+        id: 'props',
+        label: 'Properties',
+        shortcut: 'Alt+Enter',
+        onSelect: () => setPropsPath(target.path),
+      },
+    ];
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
+  const openBgMenu = (e: React.MouseEvent) => {
+    if (activeTab.view !== 'folder') return;
+    const dir = activeTab.path;
+    const items: ContextMenuItem[] = [
+      {
+        id: 'newfolder',
+        label: 'New folder',
+        shortcut: 'Ctrl+Shift+N',
+        onSelect: () => {
+          setModalInput('New folder');
+          setModal({ kind: 'newfolder' });
+        },
+      },
+      {
+        id: 'paste',
+        label: 'Paste',
+        shortcut: 'Ctrl+V',
+        disabled: !clipboard,
+        onSelect: () => void handlePaste(),
+      },
+      {
+        id: 'refresh',
+        label: 'Refresh',
+        shortcut: 'F5',
+        dividerBefore: true,
+        onSelect: () => void loadFolder(dir),
+      },
+      {
+        id: 'explorer',
+        label: 'Open in File Explorer',
+        dividerBefore: true,
+        onSelect: () => void api.openInExplorer(dir),
+      },
+      {
+        id: 'terminal',
+        label: 'Open in Terminal',
+        onSelect: () => void api.openTerminal(dir),
+      },
+      {
+        id: 'props',
+        label: 'Properties',
+        shortcut: 'Alt+Enter',
+        onSelect: () => setPropsPath(dir),
+      },
+    ];
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
+  const openShellItemMenu = (e: React.MouseEvent, item: DirItem) => {
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: 'open',
+          label: 'Open',
+          onSelect: () => {
+            if (item.is_dir) navigate('shellfolder', item.path);
+            else void api.openInExplorer(item.path);
+          },
+        },
+        {
+          id: 'explorer',
+          label: 'Open in File Explorer',
+          dividerBefore: true,
+          onSelect: () => void api.openInExplorer(activeTab.path),
+        },
+      ],
+    });
   };
 
   const confirmModal = async () => {
@@ -366,32 +584,77 @@ export const App: React.FC = () => {
     }
   };
 
-  // Global keyboard shortcuts matching Windows 11 File Explorer muscle memory.
+  // Global keyboard shortcuts matching Windows 11 File Explorer.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (editorPath || propsPath || modal) return;
       const target = e.target as HTMLElement | null;
       const typing = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const k = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && k === 'k') {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
+      } else if ((e.ctrlKey || e.metaKey) && k === 'l') {
+        e.preventDefault();
+        setAddrDraft(activeTab.view === 'folder' ? activeTab.path : '');
+        setEditingAddr(true);
+      } else if (e.altKey && k === 'd') {
+        e.preventDefault();
+        setAddrDraft(activeTab.view === 'folder' ? activeTab.path : '');
+        setEditingAddr(true);
+      } else if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goBack();
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        goForward();
+      } else if (e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        goUp();
+      } else if ((e.ctrlKey || e.metaKey) && k === 't') {
         e.preventDefault();
         addTab();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
+      } else if ((e.ctrlKey || e.metaKey) && k === 'w') {
         e.preventDefault();
         closeTab(activeTab.id);
-      } else if (!typing && e.key === 'F2' && selected.size === 1) {
+      } else if (e.key === 'F5') {
+        e.preventDefault();
+        if (activeTab.view === 'folder') void loadFolder(activeTab.path);
+        else if (activeTab.view === 'shellfolder') void loadShellFolder(activeTab.path);
+        else void refreshDrives();
+      } else if (!typing && (e.ctrlKey || e.metaKey) && e.shiftKey && k === 'n' && activeTab.view === 'folder') {
+        e.preventDefault();
+        setModalInput('New folder');
+        setModal({ kind: 'newfolder' });
+      } else if (!typing && (e.ctrlKey || e.metaKey) && e.shiftKey && k === 'c' && selected.size > 0) {
+        e.preventDefault();
+        copyPathsToClipboard(Array.from(selected));
+      } else if (!typing && (e.ctrlKey || e.metaKey) && k === 'a' && activeTab.view === 'folder') {
+        e.preventDefault();
+        setSelected(new Set(dirItems.map((i) => i.path)));
+      } else if (!typing && e.altKey && e.key === 'Enter' && selected.size === 1) {
+        e.preventDefault();
+        setPropsPath(Array.from(selected)[0]);
+      } else if (!typing && e.key === 'Enter' && selected.size === 1 && activeTab.view === 'folder') {
+        const p = Array.from(selected)[0];
+        const found = dirItems.find((i) => i.path === p);
+        if (found) {
+          if (found.is_dir) navigate('folder', found.path);
+          else void api.openPath(found.path);
+        }
+      } else if (!typing && e.key === 'F2' && selected.size === 1 && activeTab.view === 'folder') {
         const p = Array.from(selected)[0];
         setModalInput(baseNameOf(p));
         setModal({ kind: 'rename', path: p, current: baseNameOf(p) });
-      } else if (!typing && e.key === 'Delete' && selected.size > 0) {
+      } else if (!typing && e.key === 'Delete' && selected.size > 0 && activeTab.view === 'folder') {
         setModal({ kind: 'delete', paths: Array.from(selected) });
-      } else if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selected.size > 0) {
+      } else if (!typing && (e.ctrlKey || e.metaKey) && k === 'c' && selected.size > 0) {
         setClipboard({ paths: Array.from(selected), cut: false });
-      } else if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && selected.size > 0) {
+      } else if (!typing && (e.ctrlKey || e.metaKey) && k === 'x' && selected.size > 0) {
         setClipboard({ paths: Array.from(selected), cut: true });
-      } else if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && clipboard) {
+      } else if (!typing && (e.ctrlKey || e.metaKey) && k === 'v' && clipboard) {
         void handlePaste();
       }
     };
@@ -406,6 +669,30 @@ export const App: React.FC = () => {
       setSortAsc(key === 'name' || key === 'type');
     }
   };
+
+  const navDropProps = (destPath: string, key: string) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (e.dataTransfer.types.includes('application/x-cleanwin-paths')) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = e.shiftKey ? 'move' : 'copy';
+        if (dropNavKey !== key) setDropNavKey(key);
+      }
+    },
+    onDragLeave: () => {
+      if (dropNavKey === key) setDropNavKey('');
+    },
+    onDrop: (e: React.DragEvent) => {
+      setDropNavKey('');
+      const raw = e.dataTransfer.getData('application/x-cleanwin-paths');
+      if (!raw) return;
+      e.preventDefault();
+      try {
+        void startDropTransfer(destPath, JSON.parse(raw) as string[], e.shiftKey);
+      } catch {
+        /* ignore */
+      }
+    },
+  });
 
   const searchScope = activeTab.view === 'folder' ? driveRootOf(activeTab.path) : activeTab.searchRoot || 'C:\\';
   const crumbs = activeTab.view === 'folder' ? splitBreadcrumbs(activeTab.path) : [];
@@ -424,8 +711,14 @@ export const App: React.FC = () => {
               className={`tab${t.id === activeTab.id ? ' active' : ''}`}
               onClick={() => setActiveTabId(t.id)}
             >
-              {t.view === 'thispc' ? <ComputerIcon size={14} /> : t.view === 'folder' ? <FolderIcon size={14} /> : <NavIcon kind={t.view} size={14} />}
-              <span className="tab-title">{tabTitle(t, drives)}</span>
+              {t.view === 'thispc' ? (
+                <ComputerIcon size={14} />
+              ) : t.view === 'folder' || t.view === 'shellfolder' ? (
+                <FolderIcon size={14} />
+              ) : (
+                <NavIcon kind={t.view} size={14} />
+              )}
+              <span className="tab-title">{tabTitle(t, drives, shellDevices)}</span>
               {tabs.length > 1 && (
                 <button
                   className="tab-close"
@@ -467,7 +760,7 @@ export const App: React.FC = () => {
         <button
           className="cmd-btn"
           title="Cut (Ctrl+X)"
-          disabled={selected.size === 0}
+          disabled={selected.size === 0 || activeTab.view === 'shellfolder'}
           onClick={() => setClipboard({ paths: Array.from(selected), cut: true })}
         >
           <CutIcon />
@@ -475,7 +768,7 @@ export const App: React.FC = () => {
         <button
           className="cmd-btn"
           title="Copy (Ctrl+C)"
-          disabled={selected.size === 0}
+          disabled={selected.size === 0 || activeTab.view === 'shellfolder'}
           onClick={() => setClipboard({ paths: Array.from(selected), cut: false })}
         >
           <CopyIcon />
@@ -491,7 +784,7 @@ export const App: React.FC = () => {
         <button
           className="cmd-btn"
           title="Rename (F2)"
-          disabled={selected.size !== 1}
+          disabled={selected.size !== 1 || activeTab.view !== 'folder'}
           onClick={() => {
             const p = Array.from(selected)[0];
             setModalInput(baseNameOf(p));
@@ -503,7 +796,7 @@ export const App: React.FC = () => {
         <button
           className="cmd-btn danger"
           title="Move to Recycle Bin (Delete)"
-          disabled={selected.size === 0}
+          disabled={selected.size === 0 || activeTab.view !== 'folder'}
           onClick={() => setModal({ kind: 'delete', paths: Array.from(selected) })}
         >
           <TrashIcon />
@@ -533,7 +826,12 @@ export const App: React.FC = () => {
         >
           <ForwardIcon />
         </button>
-        <button className="nav-icon-btn" aria-label="Up" disabled={activeTab.view !== 'folder'} onClick={goUp}>
+        <button
+          className="nav-icon-btn"
+          aria-label="Up"
+          disabled={activeTab.view !== 'folder' && activeTab.view !== 'shellfolder'}
+          onClick={goUp}
+        >
           <UpIcon />
         </button>
         <button
@@ -541,6 +839,7 @@ export const App: React.FC = () => {
           aria-label="Refresh"
           onClick={() => {
             if (activeTab.view === 'folder') void loadFolder(activeTab.path);
+            else if (activeTab.view === 'shellfolder') void loadShellFolder(activeTab.path);
             else void refreshDrives();
           }}
         >
@@ -584,7 +883,7 @@ export const App: React.FC = () => {
                 }}
               >
                 <ComputerIcon size={13} />
-                <span>{activeTab.view === 'thispc' ? 'This PC' : tabTitle(activeTab, drives)}</span>
+                <span>{activeTab.view === 'thispc' ? 'This PC' : tabTitle(activeTab, drives, shellDevices)}</span>
               </button>
               {activeTab.view === 'folder' &&
                 crumbs.map((c) => (
@@ -650,8 +949,9 @@ export const App: React.FC = () => {
               {info!.quick_folders.map((q) => (
                 <button
                   key={q.path}
-                  className={`nav-item${activeTab.view === 'folder' && activeTab.path.toLowerCase() === q.path.toLowerCase() ? ' active' : ''}`}
+                  className={`nav-item${activeTab.view === 'folder' && activeTab.path.toLowerCase() === q.path.toLowerCase() ? ' active' : ''}${dropNavKey === q.path ? ' drop-target' : ''}`}
                   onClick={() => navigate('folder', q.path)}
+                  {...navDropProps(q.path, q.path)}
                 >
                   <NavIcon kind={q.kind} size={15} />
                   <span className="nav-label">{q.label}</span>
@@ -664,13 +964,32 @@ export const App: React.FC = () => {
           {drives.map((d) => (
             <button
               key={d.root}
-              className={`nav-item${activeTab.view === 'folder' && activeTab.path.toLowerCase() === d.root.toLowerCase() ? ' active' : ''}`}
+              className={`nav-item${activeTab.view === 'folder' && activeTab.path.toLowerCase() === d.root.toLowerCase() ? ' active' : ''}${dropNavKey === d.root ? ' drop-target' : ''}`}
               onClick={() => navigate('folder', d.root)}
+              {...navDropProps(d.root, d.root)}
             >
               <DriveMiniIcon size={15} />
               <span className="nav-label">{d.label} ({d.letter}:)</span>
             </button>
           ))}
+
+          {shellDevices.filter((s) => s.kind === 'phone').length > 0 && (
+            <>
+              <div className="nav-section">Devices</div>
+              {shellDevices
+                .filter((s) => s.kind === 'phone')
+                .map((s) => (
+                  <button
+                    key={s.path}
+                    className={`nav-item${activeTab.view === 'shellfolder' && activeTab.path === s.path ? ' active' : ''}`}
+                    onClick={() => navigate('shellfolder', s.path)}
+                  >
+                    <PhoneIcon size={15} />
+                    <span className="nav-label">{s.name}</span>
+                  </button>
+                ))}
+            </>
+          )}
 
           <div className="nav-divider" />
           <div className="nav-section">Tools</div>
@@ -705,50 +1024,145 @@ export const App: React.FC = () => {
               <div className="drives-grid">
                 {drives.map((d) => {
                   const crit = d.used_pct >= 88;
+                  const isNet = d.drive_type.toLowerCase().includes('network');
+                  const disconnected = d.drive_type === 'Disconnected Network Drive';
                   return (
                     <div
                       key={d.root}
                       className="drive-card"
-                      onDoubleClick={() => navigate('folder', d.root)}
                       onClick={(e) => {
                         if ((e.target as HTMLElement).tagName !== 'BUTTON') {
                           navigate('folder', d.root);
                         }
                       }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setCtxMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          items: [
+                            { id: 'open', label: 'Open', onSelect: () => navigate('folder', d.root) },
+                            { id: 'explorer', label: 'Open in File Explorer', onSelect: () => void api.openInExplorer(d.root) },
+                            ...(!disconnected
+                              ? [
+                                  {
+                                    id: 'index',
+                                    label: d.indexed ? 'Refresh search index' : 'Build search index',
+                                    onSelect: () => void api.buildIndex(d.root),
+                                  },
+                                ]
+                              : []),
+                            { id: 'props', label: 'Properties', dividerBefore: true, onSelect: () => setPropsPath(d.root) },
+                          ],
+                        });
+                      }}
                     >
-                      <DriveIcon critical={crit} />
+                      {isNet ? <NetworkDriveIcon disconnected={disconnected} /> : <DriveIcon critical={crit} />}
                       <div className="drive-meta">
                         <div className="drive-title">{d.label} ({d.letter}:)</div>
-                        <div className="drive-bar-track">
-                          <div
-                            className={`drive-bar-fill${crit ? ' critical' : ''}`}
-                            style={{ width: `${Math.min(100, d.used_pct)}%` }}
-                          />
-                        </div>
-                        <div className="drive-sub">
-                          {formatBytes(d.free_bytes)} free of {formatBytes(d.total_bytes)}
-                        </div>
-                        <div className="drive-index-row">
-                          <span>
-                            {d.indexed
-                              ? `${formatRelativeTime(d.index_built_at)} · ${d.index_files.toLocaleString()} files`
-                              : 'Not indexed for instant search'}
-                          </span>
-                          <button
-                            className="inline-link"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void api.buildIndex(d.root);
-                            }}
-                          >
-                            {d.indexed ? 'Refresh' : 'Index'}
-                          </button>
-                        </div>
+                        {disconnected ? (
+                          <div className="drive-sub">Disconnected network drive</div>
+                        ) : (
+                          <>
+                            <div className="drive-bar-track">
+                              <div
+                                className={`drive-bar-fill${crit ? ' critical' : ''}`}
+                                style={{ width: `${Math.min(100, d.used_pct)}%` }}
+                              />
+                            </div>
+                            <div className="drive-sub">
+                              {formatBytes(d.free_bytes)} free of {formatBytes(d.total_bytes)}
+                            </div>
+                            <div className="drive-index-row">
+                              <span>
+                                {d.indexed
+                                  ? `${formatRelativeTime(d.index_built_at)} (${d.index_files.toLocaleString()} files)`
+                                  : 'Not indexed for instant search'}
+                              </span>
+                              <button
+                                className="inline-link"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void api.buildIndex(d.root);
+                                }}
+                              >
+                                {d.indexed ? 'Refresh' : 'Index'}
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
                 })}
               </div>
+
+              {shellDevices.length > 0 && (
+                <>
+                  <div className="section-header">
+                    <span>Portable devices and network locations</span>
+                    <span className="count">({shellDevices.length})</span>
+                  </div>
+                  <div className="drives-grid">
+                    {shellDevices.map((dev) => (
+                      <div
+                        key={dev.path}
+                        className="drive-card"
+                        onClick={() => {
+                          if (dev.open_local) navigate('folder', dev.path);
+                          else navigate('shellfolder', dev.path);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setCtxMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            items: [
+                              {
+                                id: 'open',
+                                label: 'Open',
+                                onSelect: () => {
+                                  if (dev.open_local) navigate('folder', dev.path);
+                                  else navigate('shellfolder', dev.path);
+                                },
+                              },
+                              {
+                                id: 'explorer',
+                                label: 'Open in File Explorer',
+                                onSelect: () => void api.openInExplorer(dev.path),
+                              },
+                            ],
+                          });
+                        }}
+                      >
+                        {dev.kind === 'phone' ? (
+                          <PhoneIcon />
+                        ) : dev.kind === 'network' ? (
+                          <NetworkDriveIcon />
+                        ) : (
+                          <FolderIcon size={34} />
+                        )}
+                        <div className="drive-meta">
+                          <div className="drive-title">{dev.name}</div>
+                          <div className="drive-sub">{dev.type}</div>
+                          <div className="drive-index-row">
+                            <span>{dev.kind === 'phone' ? 'MTP / Portable device' : dev.open_local ? 'Local folder' : 'Shell location'}</span>
+                            <button
+                              className="inline-link"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void api.openInExplorer(dev.path);
+                              }}
+                            >
+                              Explorer
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
 
               {bloat && (
                 <>
@@ -794,18 +1208,52 @@ export const App: React.FC = () => {
                   if (item.is_dir) navigate('folder', item.path);
                   else void api.openPath(item.path);
                 }}
+                onItemContextMenu={openFileMenu}
+                onBgContextMenu={openBgMenu}
+                onDropOnFolder={(dest, srcs, mv) => void startDropTransfer(dest, srcs, mv)}
               />
             ))}
 
-          {activeTab.view === 'search' && (
-            searchMeta.error ? (
+          {activeTab.view === 'shellfolder' &&
+            (dirLoading ? (
+              <div className="empty-state"><p>Reading device storage...</p></div>
+            ) : dirError ? (
+              <div className="empty-state">
+                <h3>Cannot read device storage</h3>
+                <p>{dirError}</p>
+                <button className="cmd-btn primary" onClick={() => void api.openInExplorer(activeTab.path)}>
+                  Open in File Explorer
+                </button>
+              </div>
+            ) : (
+              <>
+                <div style={{ padding: '7px 16px', fontSize: 12, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>Portable device storage (read/browse — open in File Explorer for MTP edits)</span>
+                  <button className="inline-link" onClick={() => void api.openInExplorer(activeTab.path)}>Open in File Explorer</button>
+                </div>
+                <FolderTable
+                  items={dirItems}
+                  selected={selected}
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                  onSort={handleSort}
+                  onSelect={handleSelect}
+                  readOnly
+                  onOpen={(item) => {
+                    if (item.is_dir) navigate('shellfolder', item.path);
+                    else void api.openInExplorer(activeTab.path);
+                  }}
+                  onItemContextMenu={openShellItemMenu}
+                />
+              </>
+            ))}
+
+          {activeTab.view === 'search' &&
+            (searchMeta.error ? (
               <div className="empty-state">
                 <h3>Index needed for instant search</h3>
                 <p>{searchMeta.error}</p>
-                <button
-                  className="cmd-btn primary"
-                  onClick={() => void api.buildIndex(activeTab.searchRoot)}
-                >
+                <button className="cmd-btn primary" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
                   Build index for {activeTab.searchRoot}
                 </button>
               </div>
@@ -822,17 +1270,15 @@ export const App: React.FC = () => {
                     if (hit.is_dir) navigate('folder', hit.path);
                     else void api.openPath(hit.path);
                   }}
+                  onHitContextMenu={(e, hit) => openFileMenu(e, { path: hit.path, name: hit.name, is_dir: hit.is_dir })}
                 />
               </>
-            )
-          )}
+            ))}
 
           {activeTab.view === 'cleanup' && (
             <CleanUpView onDone={() => void api.scanQuickBloat().then(setBloat).catch(() => {})} />
           )}
-          {activeTab.view === 'apps' && (
-            <AppsView drives={drives} onOpenPath={(p) => navigate('folder', p)} />
-          )}
+          {activeTab.view === 'apps' && <AppsView drives={drives} onOpenPath={(p) => navigate('folder', p)} />}
           {activeTab.view === 'projects' && (
             <ProjectsView
               drives={drives}
@@ -840,13 +1286,9 @@ export const App: React.FC = () => {
               onDelete={(p) => setModal({ kind: 'delete', paths: [p] })}
             />
           )}
-          {activeTab.view === 'dupes' && (
-            <DupesView drives={drives} onReveal={(p) => void api.revealInExplorer(p)} />
-          )}
+          {activeTab.view === 'dupes' && <DupesView drives={drives} onReveal={(p) => void api.revealInExplorer(p)} />}
           {activeTab.view === 'categories' && <CategoriesView drives={drives} />}
-          {activeTab.view === 'tidy' && (
-            <TidyView drives={drives} onReveal={(p) => void api.revealInExplorer(p)} />
-          )}
+          {activeTab.view === 'tidy' && <TidyView drives={drives} onReveal={(p) => void api.revealInExplorer(p)} />}
         </main>
       </div>
 
@@ -871,8 +1313,8 @@ export const App: React.FC = () => {
                 </div>
                 <span style={{ color: 'var(--text-secondary)' }}>
                   {tx.done
-                    ? tx.error ?? `${formatBytes(tx.bytes_done)} · ${formatBytes(tx.bytes_per_sec)}/s`
-                    : `${formatBytes(tx.bytes_per_sec)}/s · ${formatETA(tx.eta_sec)}`}
+                    ? tx.error ?? `${formatBytes(tx.bytes_done)} at ${formatBytes(tx.bytes_per_sec)}/s`
+                    : `${formatBytes(tx.bytes_per_sec)}/s, ${formatETA(tx.eta_sec)}`}
                 </span>
                 {tx.done ? (
                   <button
@@ -895,7 +1337,7 @@ export const App: React.FC = () => {
       {/* Status Bar */}
       <footer className="statusbar">
         <div className="status-left">
-          {activeTab.view === 'folder' && (
+          {(activeTab.view === 'folder' || activeTab.view === 'shellfolder') && (
             <>
               <span>{dirItems.length.toLocaleString()} items</span>
               {selected.size > 0 && (
@@ -905,7 +1347,9 @@ export const App: React.FC = () => {
               )}
             </>
           )}
-          {activeTab.view === 'thispc' && <span>{drives.length} drives</span>}
+          {activeTab.view === 'thispc' && (
+            <span>{drives.length} drives, {shellDevices.length} devices</span>
+          )}
           {clipboard && <span>Clipboard: {clipboard.paths.length} ({clipboard.cut ? 'cut' : 'copy'})</span>}
           {indexingMsg && <span style={{ color: 'var(--accent)' }}>{indexingMsg}</span>}
         </div>
@@ -920,6 +1364,22 @@ export const App: React.FC = () => {
           </button>
         </div>
       </footer>
+
+      {ctxMenu && (
+        <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />
+      )}
+
+      {editorPath && (
+        <EditorModal
+          path={editorPath}
+          onClose={() => setEditorPath(null)}
+          onSaved={() => {
+            if (activeTab.view === 'folder') void loadFolder(activeTab.path);
+          }}
+        />
+      )}
+
+      {propsPath && <PropertiesModal path={propsPath} onClose={() => setPropsPath(null)} />}
 
       {/* Modal Dialogs */}
       {modal && (

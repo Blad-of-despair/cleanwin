@@ -208,9 +208,39 @@ export interface TransferEvent {
   failed?: number;
 }
 
+export interface ShellDevice {
+  name: string;
+  type: string;
+  path: string;
+  kind: 'phone' | 'network' | 'virtual';
+  is_folder: boolean;
+  open_local: boolean;
+}
+
+export interface ItemProperties {
+  name: string;
+  path: string;
+  parent: string;
+  is_dir: boolean;
+  size_bytes: number;
+  file_count: number;
+  dir_count: number;
+  created_ms: number;
+  modified_ms: number;
+  attrs: string[];
+}
+
+export interface TextFileContent {
+  path: string;
+  name: string;
+  content: string;
+  size_bytes: number;
+}
+
 export type ViewKind =
   | 'thispc'
   | 'folder'
+  | 'shellfolder'
   | 'search'
   | 'cleanup'
   | 'apps'
