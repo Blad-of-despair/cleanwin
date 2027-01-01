@@ -5,13 +5,13 @@ package fileops
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -20,8 +20,52 @@ import (
 
 const (
 	largeFileThreshold = 4 * 1024 * 1024 // 4 MB
-	largeCopyBufSize   = 4 * 1024 * 1024 // 4 MB streaming buffer
+	progressContinue   = 0
+	progressCancel     = 1
 )
+
+var (
+	k32Copy         = windows.NewLazySystemDLL("kernel32.dll")
+	procCopyFileExW = k32Copy.NewProc("CopyFileExW")
+
+	progSeq   atomic.Uintptr
+	progTable sync.Map // uintptr -> *copyProgState
+
+	copyProgressCB = syscall.NewCallback(func(
+		totalFileSize int64,
+		totalBytesTransferred int64,
+		streamSize int64,
+		streamBytesTransferred int64,
+		dwStreamNumber uintptr,
+		dwCallbackReason uintptr,
+		hSourceFile uintptr,
+		hDestinationFile uintptr,
+		lpData uintptr,
+	) uintptr {
+		v, ok := progTable.Load(lpData)
+		if !ok {
+			return progressContinue
+		}
+		st := v.(*copyProgState)
+		if st.cancelFlag.Load() != 0 {
+			return progressCancel
+		}
+		if totalBytesTransferred > st.lastBytes {
+			delta := uint64(totalBytesTransferred - st.lastBytes)
+			st.lastBytes = totalBytesTransferred
+			st.bytesDone.Add(delta)
+			st.emit(false)
+		}
+		return progressContinue
+	})
+)
+
+type copyProgState struct {
+	lastBytes  int64
+	bytesDone  *atomic.Uint64
+	cancelFlag *atomic.Int32
+	emit       func(bool)
+}
 
 // ConflictMode controls what happens when a destination file already exists.
 type ConflictMode string
@@ -76,15 +120,10 @@ type copyTask struct {
 	modTime time.Time
 }
 
-var largeBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, largeCopyBufSize)
-		return &b
-	},
-}
-
-// Transfer performs an accelerated multi-threaded Win32 copy or move.
-// Same-volume moves use O(1) MoveFileExW metadata rename.
+// Transfer performs an accelerated hybrid Win32 copy or move:
+//   - Same-volume moves use O(1) MoveFileExW metadata rename.
+//   - Small/medium files (< 4 MB) run across a parallel worker pool (8-16 workers).
+//   - Large files (>= 4 MB) run through native kernel CopyFileExW with live progress & instant cancel.
 func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (TransferReport, error) {
 	start := time.Now()
 	absSrc, err := filepath.Abs(src)
@@ -230,11 +269,22 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		filesFailed  atomic.Uint64
 		bytesDone    atomic.Uint64
 		bytesCopied  atomic.Uint64
+		cancelFlag   atomic.Int32
 		failMu       sync.Mutex
 		failSamples  []string
 		lastProg     atomic.Int64
 	)
 	lastProg.Store(start.UnixNano())
+
+	doneCtx := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancelFlag.Store(1)
+		case <-doneCtx:
+		}
+	}()
+	defer close(doneCtx)
 
 	emitProgress := func(force bool) {
 		if opts.Progress == nil {
@@ -242,12 +292,15 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		}
 		now := time.Now().UnixNano()
 		prev := lastProg.Load()
-		if !force && now-prev < int64(150*time.Millisecond) {
+		if !force && now-prev < int64(100*time.Millisecond) {
 			return
 		}
 		if force || lastProg.CompareAndSwap(prev, now) {
 			elapsed := time.Since(start)
 			doneB := bytesDone.Load()
+			if doneB > totalBytes {
+				doneB = totalBytes
+			}
 			bps := bytesPerSec(doneB, elapsed)
 			var eta time.Duration
 			if bps > 0 && totalBytes > doneB {
@@ -274,7 +327,7 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		failMu.Unlock()
 	}
 
-	runPool := func(tasks []copyTask, poolSize int, useLargeBuf bool) {
+	runPool := func(tasks []copyTask, poolSize int, useProgressCB bool) {
 		if len(tasks) == 0 {
 			return
 		}
@@ -304,9 +357,22 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 						emitProgress(false)
 						continue
 					}
-					n, err := copyFileFast(t.src, dstPath, t.size, t.modTime, opts.PreserveTime, useLargeBuf)
+
+					var reported uint64
+					var err error
+					if useProgressCB {
+						reported, err = copyFileKernel(t.src, dstPath, &bytesDone, &cancelFlag, emitProgress)
+					} else {
+						err = copyFileKernelSimple(t.src, dstPath, &cancelFlag)
+						if err == nil {
+							bytesDone.Add(t.size)
+						}
+					}
+
 					if err != nil {
-						recordFail(fmt.Sprintf("%s: %v", t.src, err))
+						if ctx.Err() == nil {
+							recordFail(fmt.Sprintf("%s: %v", t.src, err))
+						}
 					} else if opts.Verify {
 						h1, e1 := hashFullFile(t.src)
 						h2, e2 := hashFullFile(dstPath)
@@ -315,20 +381,26 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 							recordFail(fmt.Sprintf("%s: verify checksum mismatch", t.src))
 						} else {
 							filesCopied.Add(1)
-							bytesCopied.Add(n)
+							bytesCopied.Add(t.size)
 							if opts.Move {
 								_ = os.Remove(t.src)
 							}
 						}
 					} else {
+						if useProgressCB && reported < t.size {
+							bytesDone.Add(t.size - reported)
+						}
 						filesCopied.Add(1)
-						bytesCopied.Add(n)
+						bytesCopied.Add(t.size)
 						if opts.Move {
 							_ = os.Remove(t.src)
 						}
 					}
+					if opts.PreserveTime && err == nil && !t.modTime.IsZero() {
+						// CopyFileExW preserves timestamps natively; touch only if caller changed target.
+						_ = os.Chtimes(dstPath, t.modTime, t.modTime)
+					}
 					filesDone.Add(1)
-					bytesDone.Add(t.size)
 					emitProgress(false)
 				}
 			}()
@@ -336,7 +408,7 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		wg.Wait()
 	}
 
-	// Run small/medium pool and dedicated large-file pool concurrently for maximum NVMe utilization.
+	// Small/medium pool and dedicated large-file CopyFileExW pool run concurrently.
 	var topWG sync.WaitGroup
 	if len(smallTasks) > 0 {
 		topWG.Add(1)
@@ -404,82 +476,61 @@ func resolveConflict(dst string, mode ConflictMode) (string, bool) {
 	}
 }
 
-func copyFileFast(src, dst string, size uint64, modTime time.Time, preserveTime bool, large bool) (uint64, error) {
+func copyFileKernel(src, dst string, bytesDone *atomic.Uint64, cancelFlag *atomic.Int32, emit func(bool)) (uint64, error) {
 	srcPtr, err := windows.UTF16PtrFromString(src)
 	if err != nil {
 		return 0, err
 	}
-	inHandle, err := windows.CreateFile(
-		srcPtr,
-		windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_SEQUENTIAL_SCAN,
-		0,
-	)
-	if err != nil {
-		return 0, err
-	}
-	inFile := os.NewFile(uintptr(inHandle), src)
-	defer inFile.Close()
-
 	dstPtr, err := windows.UTF16PtrFromString(dst)
 	if err != nil {
 		return 0, err
 	}
-	outHandle, err := windows.CreateFile(
-		dstPtr,
-		windows.GENERIC_WRITE,
+
+	id := progSeq.Add(1)
+	st := &copyProgState{
+		bytesDone:  bytesDone,
+		cancelFlag: cancelFlag,
+		emit:       emit,
+	}
+	progTable.Store(id, st)
+	defer progTable.Delete(id)
+
+	r1, _, callErr := procCopyFileExW.Call(
+		uintptr(unsafe.Pointer(srcPtr)),
+		uintptr(unsafe.Pointer(dstPtr)),
+		copyProgressCB,
+		id,
 		0,
-		nil,
-		windows.CREATE_ALWAYS,
-		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_SEQUENTIAL_SCAN,
 		0,
 	)
-	if err != nil {
-		return 0, err
-	}
-
-	// Pre-allocate destination size for large files to minimize NTFS fragmentation.
-	if size >= largeFileThreshold {
-		preallocateFile(outHandle, int64(size))
-	}
-
-	outFile := os.NewFile(uintptr(outHandle), dst)
-	var written int64
-	if large {
-		bp := largeBufPool.Get().(*[]byte)
-		written, err = io.CopyBuffer(outFile, inFile, *bp)
-		largeBufPool.Put(bp)
-	} else {
-		bp := copyBufPool.Get().(*[]byte)
-		written, err = io.CopyBuffer(outFile, inFile, *bp)
-		copyBufPool.Put(bp)
-	}
-	closeErr := outFile.Close()
-	if err != nil {
+	if r1 == 0 {
 		_ = os.Remove(dst)
-		return 0, err
+		return uint64(st.lastBytes), callErr
 	}
-	if closeErr != nil {
-		_ = os.Remove(dst)
-		return 0, closeErr
-	}
-	if preserveTime && !modTime.IsZero() {
-		_ = os.Chtimes(dst, modTime, modTime)
-	}
-	return uint64(written), nil
+	return uint64(st.lastBytes), nil
 }
 
-// preallocateFile hints NTFS with the final allocation size (best-effort).
-func preallocateFile(h windows.Handle, size int64) {
-	const fileAllocationInfo = 5
-	type allocInfo struct {
-		allocationSize int64
+func copyFileKernelSimple(src, dst string, cancelFlag *atomic.Int32) error {
+	if cancelFlag.Load() != 0 {
+		return context.Canceled
 	}
-	info := allocInfo{allocationSize: size}
-	_ = windows.SetFileInformationByHandle(h, fileAllocationInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	srcPtr, err := windows.UTF16PtrFromString(src)
+	if err != nil {
+		return err
+	}
+	dstPtr, err := windows.UTF16PtrFromString(dst)
+	if err != nil {
+		return err
+	}
+	r1, _, callErr := procCopyFileExW.Call(
+		uintptr(unsafe.Pointer(srcPtr)),
+		uintptr(unsafe.Pointer(dstPtr)),
+		0, 0, 0, 0,
+	)
+	if r1 == 0 {
+		return callErr
+	}
+	return nil
 }
 
 func moveFileInstant(src, dst string) error {
