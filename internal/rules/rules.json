@@ -1,0 +1,266 @@
+[
+  {
+    "id": "vscode-cached-vsix",
+    "name": "VS Code cached extension installers",
+    "tier": "safe",
+    "scope": "path",
+    "patterns": [
+      "%APPDATA%\\Code\\CachedExtensionVSIXs"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Cached .vsix installer archives only. Installed extensions remain intact.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "vscode-cached-data",
+    "name": "VS Code V8 code cache",
+    "tier": "safe",
+    "scope": "path",
+    "patterns": [
+      "%APPDATA%\\Code\\CachedData"
+    ],
+    "match_type": "any",
+    "min_age_hours": 24,
+    "action": "remove_contents",
+    "rebuild_note": "Compiled JS/V8 bytecode cache; regenerated automatically on launch.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "windows-crash-dumps",
+    "name": "Windows application crash dumps",
+    "tier": "safe",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\CrashDumps"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Post-mortem crash dump files (.dmp). Safe to remove unless debugging a recent crash.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "windows-error-reporting",
+    "name": "Windows Error Reporting archives",
+    "tier": "safe",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportArchive",
+      "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportQueue"
+    ],
+    "match_type": "any",
+    "min_age_hours": 24,
+    "action": "remove_contents",
+    "rebuild_note": "Historical crash report payloads queued or archived by Windows.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "user-temp",
+    "name": "User temporary files (>24h old)",
+    "tier": "safe",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\Temp"
+    ],
+    "match_type": "any",
+    "min_age_hours": 24,
+    "action": "remove_contents",
+    "rebuild_note": "Skips files modified within 24 hours and any files currently locked by running apps.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "npm-orphaned-temp",
+    "name": "Orphaned npm staging folders",
+    "tier": "safe",
+    "scope": "npm_orphan",
+    "patterns": [
+      "%APPDATA%\\npm\\node_modules",
+      "%ProgramFiles%\\nodejs\\node_modules"
+    ],
+    "name_regex": "^\\.[a-zA-Z0-9][a-zA-Z0-9._-]*-[A-Za-z0-9]{8}$",
+    "match_type": "dir",
+    "min_age_hours": 24,
+    "action": "remove_dir",
+    "rebuild_note": "Temporary staging directories left behind by interrupted npm install/update runs.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "npm-cache",
+    "name": "npm package cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\npm-cache"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Re-downloads packages on next cache miss. Alternative: npm cache clean --force",
+    "command_hint": "npm cache clean --force",
+    "enabled_by_default": true
+  },
+  {
+    "id": "playwright-browsers",
+    "name": "Playwright browser binaries",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\ms-playwright"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Re-download when needed with: npx playwright install",
+    "command_hint": "npx playwright install",
+    "enabled_by_default": true
+  },
+  {
+    "id": "puppeteer-cache",
+    "name": "Puppeteer browser cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%USERPROFILE%\\.cache\\puppeteer"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Re-downloaded automatically by Puppeteer when needed.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "pip-cache",
+    "name": "Python pip download cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\pip\\Cache"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Re-downloads wheels on next install. Alternative: pip cache purge",
+    "command_hint": "pip cache purge",
+    "enabled_by_default": true
+  },
+  {
+    "id": "go-build-cache",
+    "name": "Go build cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\go-build"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Rebuilt automatically on next go build. Alternative: go clean -cache",
+    "command_hint": "go clean -cache",
+    "enabled_by_default": true
+  },
+  {
+    "id": "yarn-cache",
+    "name": "Yarn package cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\Yarn\\Cache"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Re-downloads packages on cache miss. Alternative: yarn cache clean",
+    "command_hint": "yarn cache clean",
+    "enabled_by_default": true
+  },
+  {
+    "id": "pnpm-cache",
+    "name": "pnpm metadata cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\pnpm-cache"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Cached registry metadata; regenerated automatically on install.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "nuget-http-cache",
+    "name": "NuGet HTTP cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\NuGet\\v3-cache"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Re-fetched on next dotnet restore. Alternative: dotnet nuget locals http-cache --clear",
+    "command_hint": "dotnet nuget locals http-cache --clear",
+    "enabled_by_default": true
+  },
+  {
+    "id": "cargo-registry-cache",
+    "name": "Cargo crate archive cache",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%USERPROFILE%\\.cargo\\registry\\cache"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Compressed .crate archives; re-downloaded on demand when building.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "gradle-caches",
+    "name": "Gradle caches (>7d old)",
+    "tier": "cache",
+    "scope": "path",
+    "patterns": [
+      "%USERPROFILE%\\.gradle\\caches"
+    ],
+    "match_type": "any",
+    "min_age_hours": 168,
+    "action": "remove_contents",
+    "rebuild_note": "Re-downloaded and rebuilt on next Gradle build.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "claude-vm-bundles",
+    "name": "Claude Desktop VM bundles",
+    "tier": "review",
+    "scope": "path",
+    "patterns": [
+      "%LOCALAPPDATA%\\Claude-3p\\vm_bundles"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "process_guard": [
+      "Claude.exe"
+    ],
+    "rebuild_note": "App-managed VM images. Deleting frees multi-GB space but may trigger a large re-download.",
+    "enabled_by_default": true
+  },
+  {
+    "id": "huggingface-cache",
+    "name": "Hugging Face model cache",
+    "tier": "review",
+    "scope": "path",
+    "patterns": [
+      "%USERPROFILE%\\.cache\\huggingface\\hub"
+    ],
+    "match_type": "any",
+    "min_age_hours": 0,
+    "action": "remove_contents",
+    "rebuild_note": "Downloaded ML model weights. Re-downloading can be very slow and large.",
+    "enabled_by_default": true
+  }
+]

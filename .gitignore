@@ -1,0 +1,23 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+
+# Go test/coverage
+*.test
+*.out
+coverage.txt
+
+# Local logs & user overrides
+*.log
+rules.local.json
+
+# OS / IDE
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/
