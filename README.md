@@ -39,6 +39,7 @@ go build -trimpath -ldflags="-s -w" -o cleanwin.exe ./cmd/cleanwin
 .\cleanwin.exe dupes C:\Users --min-size 10MB
 .\cleanwin.exe cp D:\src D:\dst --workers 16 --verify
 .\cleanwin.exe mv D:\old D:\new
+.\cleanwin.exe gui   # or double-click cleanwin-transfer.exe (no console window)
 
 # Preview safe cleanup (dry-run)
 .\cleanwin.exe clean --tier safe

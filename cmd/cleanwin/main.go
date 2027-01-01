@@ -20,6 +20,7 @@ import (
 	"cleanwin/internal/report"
 	"cleanwin/internal/rules"
 	"cleanwin/internal/scanner"
+	"cleanwin/internal/ui"
 )
 
 const version = "0.1.0"
@@ -49,6 +50,8 @@ func main() {
 		err = cmdTransfer(ctx, os.Args[2:], false)
 	case "mv":
 		err = cmdTransfer(ctx, os.Args[2:], true)
+	case "gui", "transfer-ui":
+		err = ui.RunTransferWindow()
 	case "clean":
 		err = cmdClean(ctx, os.Args[2:])
 	case "rules":
@@ -79,6 +82,7 @@ Usage:
   cleanwin dupes [flags] [path]         Find byte-identical duplicates (size -> partial -> SHA-256)
   cleanwin cp [flags] <src> <dst>       Multi-threaded fast file/folder copy
   cleanwin mv [flags] <src> <dst>       Instant same-drive move or verified cross-drive move
+  cleanwin gui                          Open the native Windows Fast Transfer GUI
   cleanwin clean [flags]                Preview or execute safe cleanup by tier or rule ID
   cleanwin rules list [--json]          List built-in rules, tiers, and safety guards
   cleanwin version                      Print version
