@@ -576,3 +576,53 @@ func mustUTF16(s string) *uint16 {
 	p, _ := windows.UTF16PtrFromString(s)
 	return p
 }
+
+// DirItem describes a single immediate child entry returned by ListDirImmediate.
+type DirItem struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsDir     bool   `json:"is_dir"`
+	Size      uint64 `json:"size_bytes"`
+	ModTimeMs int64  `json:"mod_time_ms"`
+	Ext       string `json:"ext"`
+	Hidden    bool   `json:"hidden,omitempty"`
+	Reparse   bool   `json:"reparse,omitempty"`
+	Cloud     bool   `json:"cloud,omitempty"`
+}
+
+// ListDirImmediate enumerates one directory using FindFirstFileExW (no recursion, no per-file stat).
+func ListDirImmediate(dir string) ([]DirItem, error) {
+	cleanDir := filepath.Clean(dir)
+	entries, err := findDirEntries(cleanDir)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]DirItem, 0, len(entries))
+	for i := range entries {
+		d := &entries[i]
+		name := syscall.UTF16ToString(d.FileName[:])
+		attrs := d.FileAttributes
+		isDir := attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+		cloud := isCloudPlaceholder(attrs)
+		var sz uint64
+		if !isDir && !cloud {
+			sz = entrySize(d)
+		}
+		ext := ""
+		if !isDir {
+			ext = strings.ToLower(filepath.Ext(name))
+		}
+		items = append(items, DirItem{
+			Name:      name,
+			Path:      filepath.Join(cleanDir, name),
+			IsDir:     isDir,
+			Size:      sz,
+			ModTimeMs: d.LastWriteTime.Nanoseconds() / 1e6,
+			Ext:       ext,
+			Hidden:    attrs&windows.FILE_ATTRIBUTE_HIDDEN != 0,
+			Reparse:   isReparsePoint(attrs),
+			Cloud:     cloud,
+		})
+	}
+	return items, nil
+}

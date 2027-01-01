@@ -1,0 +1,739 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+
+	"cleanwin/internal/apps"
+	"cleanwin/internal/cleaner"
+	"cleanwin/internal/fileops"
+	"cleanwin/internal/index"
+	"cleanwin/internal/rules"
+	"cleanwin/internal/scanner"
+)
+
+var (
+	shell32App       = windows.NewLazySystemDLL("shell32.dll")
+	procShellExecute = shell32App.NewProc("ShellExecuteW")
+)
+
+// QuickFolder identifies a pinned Windows user directory in the left nav pane.
+type QuickFolder struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+	Kind  string `json:"kind"`
+}
+
+// AppInfo provides startup environment details to the UI.
+type AppInfo struct {
+	Elevated     bool          `json:"elevated"`
+	Username     string        `json:"username"`
+	PreferDark   bool          `json:"prefer_dark"`
+	QuickFolders []QuickFolder `json:"quick_folders"`
+}
+
+// DriveInfo describes one mounted Windows drive plus its cleanwin index state.
+type DriveInfo struct {
+	Letter       string `json:"letter"`
+	Root         string `json:"root"`
+	Label        string `json:"label"`
+	FileSystem   string `json:"file_system"`
+	DriveType    string `json:"drive_type"`
+	TotalBytes   uint64 `json:"total_bytes"`
+	FreeBytes    uint64 `json:"free_bytes"`
+	UsedBytes    uint64 `json:"used_bytes"`
+	UsedPct      float64 `json:"used_pct"`
+	Indexed      bool   `json:"indexed"`
+	IndexFiles   uint64 `json:"index_files"`
+	IndexBuiltAt string `json:"index_built_at,omitempty"`
+}
+
+// QuickBloatSummary bundles rule findings and totals for the Clean Up view.
+type QuickBloatSummary struct {
+	ElapsedMs int64           `json:"elapsed_ms"`
+	SafeBytes uint64          `json:"safe_bytes"`
+	CacheBytes uint64         `json:"cache_bytes"`
+	ReviewBytes uint64        `json:"review_bytes"`
+	Findings  []rules.Finding `json:"findings"`
+}
+
+// TransferReq configures a copy or move job started from the UI.
+type TransferReq struct {
+	Sources  []string `json:"sources"`
+	DestDir  string   `json:"dest_dir"`
+	Move     bool     `json:"move"`
+	Engine   string   `json:"engine"`   // "win32" or "robocopy"
+	Conflict string   `json:"conflict"` // "skip", "overwrite", "rename"
+	Workers  int      `json:"workers"`
+	Verify   bool     `json:"verify"`
+}
+
+// TransferEvent is emitted over Wails events during active transfers.
+type TransferEvent struct {
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	Src         string  `json:"src"`
+	Dst         string  `json:"dst"`
+	Mode        string  `json:"mode"`
+	FilesDone   uint64  `json:"files_done"`
+	TotalFiles  uint64  `json:"total_files"`
+	BytesDone   uint64  `json:"bytes_done"`
+	TotalBytes  uint64  `json:"total_bytes"`
+	BytesPerSec float64 `json:"bytes_per_sec"`
+	ETASec      float64 `json:"eta_sec"`
+	Done        bool    `json:"done"`
+	Cancelled   bool    `json:"cancelled,omitempty"`
+	Error       string  `json:"error,omitempty"`
+	ElapsedMs   int64   `json:"elapsed_ms,omitempty"`
+	Skipped     uint64  `json:"skipped,omitempty"`
+	Failed      uint64  `json:"failed,omitempty"`
+}
+
+// DeleteResult reports per-item outcome from Recycle Bin / permanent delete.
+type DeleteResult struct {
+	Deleted []string          `json:"deleted"`
+	Errors  map[string]string `json:"errors,omitempty"`
+}
+
+// App holds shared caches and active job cancellation handles for the Wails desktop UI.
+type App struct {
+	ctx context.Context
+
+	mu           sync.Mutex
+	trees        map[string]*scanner.Tree // lowercase root -> cached in-memory tree
+	indexing     map[string]bool
+	transferSeq  int
+	transferCanc map[string]context.CancelFunc
+	maximized    bool
+}
+
+// NewApp creates the Wails application controller.
+func NewApp() *App {
+	return &App{
+		trees:        make(map[string]*scanner.Tree),
+		indexing:     make(map[string]bool),
+		transferCanc: make(map[string]context.CancelFunc),
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+}
+
+// --- Window chrome controls (frameless Windows 11 title bar) ---
+
+func (a *App) WindowMinimize() {
+	if a.ctx != nil {
+		runtime.WindowMinimise(a.ctx)
+	}
+}
+
+func (a *App) WindowToggleMaximize() bool {
+	if a.ctx == nil {
+		return false
+	}
+	if a.maximized {
+		runtime.WindowUnmaximise(a.ctx)
+		a.maximized = false
+	} else {
+		runtime.WindowMaximise(a.ctx)
+		a.maximized = true
+	}
+	return a.maximized
+}
+
+func (a *App) WindowClose() {
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+// --- Environment & drives ---
+
+func (a *App) GetAppInfo() AppInfo {
+	up := os.Getenv("USERPROFILE")
+	user := os.Getenv("USERNAME")
+	if user == "" && up != "" {
+		user = filepath.Base(up)
+	}
+	var quick []QuickFolder
+	if up != "" {
+		candidates := []QuickFolder{
+			{Label: "Downloads", Path: filepath.Join(up, "Downloads"), Kind: "downloads"},
+			{Label: "Documents", Path: filepath.Join(up, "Documents"), Kind: "documents"},
+			{Label: "Desktop", Path: filepath.Join(up, "Desktop"), Kind: "desktop"},
+			{Label: "Pictures", Path: filepath.Join(up, "Pictures"), Kind: "pictures"},
+			{Label: "Videos", Path: filepath.Join(up, "Videos"), Kind: "videos"},
+			{Label: "Music", Path: filepath.Join(up, "Music"), Kind: "music"},
+		}
+		for _, c := range candidates {
+			if fi, err := os.Stat(c.Path); err == nil && fi.IsDir() {
+				quick = append(quick, c)
+			}
+		}
+	}
+	return AppInfo{
+		Elevated:     windows.GetCurrentProcessToken().IsElevated(),
+		Username:     user,
+		PreferDark:   windowsPrefersDark(),
+		QuickFolders: quick,
+	}
+}
+
+func windowsPrefersDark() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
+	if err != nil {
+		return true
+	}
+	defer k.Close()
+	v, _, err := k.GetIntegerValue("AppsUseLightTheme")
+	if err != nil {
+		return true
+	}
+	return v == 0
+}
+
+func (a *App) ListDrives() []DriveInfo {
+	mask, err := windows.GetLogicalDrives()
+	if err != nil {
+		return nil
+	}
+	var out []DriveInfo
+	for i := 0; i < 26; i++ {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		letter := string(rune('A' + i))
+		root := letter + `:\`
+		rootPtr, err := windows.UTF16PtrFromString(root)
+		if err != nil {
+			continue
+		}
+		dt := windows.GetDriveType(rootPtr)
+		if dt == windows.DRIVE_UNKNOWN || dt == windows.DRIVE_NO_ROOT_DIR {
+			continue
+		}
+		typeName := "Local Disk"
+		switch dt {
+		case windows.DRIVE_REMOVABLE:
+			typeName = "Removable Drive"
+		case windows.DRIVE_REMOTE:
+			typeName = "Network Drive"
+		case windows.DRIVE_CDROM:
+			typeName = "Optical Drive"
+		case windows.DRIVE_RAMDISK:
+			typeName = "RAM Disk"
+		}
+
+		var volName [256]uint16
+		var fsName [64]uint16
+		label := typeName
+		fs := ""
+		if err := windows.GetVolumeInformation(rootPtr, &volName[0], uint32(len(volName)), nil, nil, nil, &fsName[0], uint32(len(fsName))); err == nil {
+			if n := strings.TrimSpace(syscall.UTF16ToString(volName[:])); n != "" {
+				label = n
+			}
+			fs = strings.TrimSpace(syscall.UTF16ToString(fsName[:]))
+		}
+
+		var freeAvail, total, totalFree uint64
+		_ = windows.GetDiskFreeSpaceEx(rootPtr, &freeAvail, &total, &totalFree)
+		var used uint64
+		var pct float64
+		if total > 0 {
+			used = total - freeAvail
+			pct = float64(used) * 100 / float64(total)
+		}
+
+		d := DriveInfo{
+			Letter:     letter,
+			Root:       root,
+			Label:      label,
+			FileSystem: fs,
+			DriveType:  typeName,
+			TotalBytes: total,
+			FreeBytes:  freeAvail,
+			UsedBytes:  used,
+			UsedPct:    pct,
+		}
+
+		idxPath := index.PathForRoot(index.DefaultDir(), root)
+		if meta, mErr := index.ReadMeta(idxPath); mErr == nil {
+			d.Indexed = true
+			d.IndexFiles = meta.Files
+			d.IndexBuiltAt = meta.CreatedAt.Format(time.RFC3339)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// --- Folder browsing & shell actions ---
+
+func (a *App) ListDir(path string) ([]scanner.DirItem, error) {
+	clean := filepath.Clean(path)
+	items, err := scanner.ListDirImmediate(clean)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsDir != items[j].IsDir {
+			return items[i].IsDir
+		}
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+	return items, nil
+}
+
+func (a *App) OpenPath(path string) error {
+	return shellExecute("open", path, "")
+}
+
+func (a *App) RevealInExplorer(path string) error {
+	return shellExecute("open", "explorer.exe", fmt.Sprintf(`/select,"%s"`, path))
+}
+
+func shellExecute(verb, file, params string) error {
+	vPtr, _ := windows.UTF16PtrFromString(verb)
+	fPtr, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		return err
+	}
+	var pPtr uintptr
+	if params != "" {
+		pp, _ := windows.UTF16PtrFromString(params)
+		pPtr = uintptr(unsafe.Pointer(pp))
+	}
+	r, _, _ := procShellExecute.Call(0, uintptr(unsafe.Pointer(vPtr)), uintptr(unsafe.Pointer(fPtr)), pPtr, 0, 1)
+	if r <= 32 {
+		return fmt.Errorf("ShellExecuteW failed (code %d)", r)
+	}
+	return nil
+}
+
+func (a *App) CreateFolder(parent, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.ContainsAny(name, `\/:*?"<>|`) {
+		return "", fmt.Errorf("invalid folder name %q", name)
+	}
+	target := filepath.Join(filepath.Clean(parent), name)
+	if err := os.Mkdir(target, 0o755); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (a *App) RenameItem(oldPath, newName string) (string, error) {
+	newName = strings.TrimSpace(newName)
+	if newName == "" || strings.ContainsAny(newName, `\/:*?"<>|`) {
+		return "", fmt.Errorf("invalid name %q", newName)
+	}
+	cleanOld := filepath.Clean(oldPath)
+	if blocked, reason := cleaner.IsProtectedPath(cleanOld); blocked {
+		return "", fmt.Errorf("refusing to rename protected %s", reason)
+	}
+	newPath := filepath.Join(filepath.Dir(cleanOld), newName)
+	if err := os.Rename(cleanOld, newPath); err != nil {
+		return "", err
+	}
+	return newPath, nil
+}
+
+func (a *App) DeleteItems(paths []string, permanent bool) DeleteResult {
+	res := DeleteResult{Errors: map[string]string{}}
+	for _, raw := range paths {
+		p := filepath.Clean(raw)
+		if blocked, reason := cleaner.IsProtectedPath(p); blocked {
+			res.Errors[p] = "protected: " + reason
+			continue
+		}
+		var err error
+		if permanent {
+			err = os.RemoveAll(p)
+		} else {
+			err = cleaner.MoveToRecycleBin(p)
+		}
+		if err != nil {
+			res.Errors[p] = err.Error()
+		} else {
+			res.Deleted = append(res.Deleted, p)
+		}
+	}
+	if len(res.Errors) == 0 {
+		res.Errors = nil
+	}
+	return res
+}
+
+// --- Persistent index & instant search ---
+
+func (a *App) getOrLoadTree(root string, allowScan bool) (*scanner.Tree, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	key := strings.ToLower(filepath.Clean(absRoot))
+
+	a.mu.Lock()
+	if t, ok := a.trees[key]; ok {
+		a.mu.Unlock()
+		return t, nil
+	}
+	a.mu.Unlock()
+
+	idxPath := index.PathForRoot(index.DefaultDir(), absRoot)
+	if t, _, err := index.Load(idxPath); err == nil {
+		a.mu.Lock()
+		a.trees[key] = t
+		a.mu.Unlock()
+		return t, nil
+	}
+
+	if !allowScan {
+		return nil, fmt.Errorf("no index built yet for %s", absRoot)
+	}
+	return a.scanAndSaveIndex(absRoot)
+}
+
+func (a *App) scanAndSaveIndex(absRoot string) (*scanner.Tree, error) {
+	key := strings.ToLower(filepath.Clean(absRoot))
+	sc, err := scanner.New("auto", absRoot)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := sc.Scan(a.ctx, absRoot, scanner.ScanOptions{}, func(st scanner.ScanStats) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "index:progress", map[string]any{
+				"root":    absRoot,
+				"files":   st.Files,
+				"dirs":    st.Dirs,
+				"bytes":   st.TotalBytes,
+				"elapsed": st.Elapsed.Milliseconds(),
+			})
+		}
+	})
+	if err != nil && sc.Name() == "ntfs-mft" {
+		sc = &scanner.WalkScanner{}
+		tree, err = sc.Scan(a.ctx, absRoot, scanner.ScanOptions{}, func(st scanner.ScanStats) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "index:progress", map[string]any{
+					"root":    absRoot,
+					"files":   st.Files,
+					"dirs":    st.Dirs,
+					"bytes":   st.TotalBytes,
+					"elapsed": st.Elapsed.Milliseconds(),
+				})
+			}
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	idxPath := index.PathForRoot(index.DefaultDir(), absRoot)
+	_ = index.Save(idxPath, tree)
+
+	a.mu.Lock()
+	a.trees[key] = tree
+	a.mu.Unlock()
+	return tree, nil
+}
+
+func (a *App) BuildIndex(root string) (string, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	key := strings.ToLower(filepath.Clean(absRoot))
+	a.mu.Lock()
+	if a.indexing[key] {
+		a.mu.Unlock()
+		return "already_running", nil
+	}
+	a.indexing[key] = true
+	a.mu.Unlock()
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			delete(a.indexing, key)
+			a.mu.Unlock()
+		}()
+		tree, err := a.scanAndSaveIndex(absRoot)
+		if a.ctx == nil {
+			return
+		}
+		if err != nil {
+			runtime.EventsEmit(a.ctx, "index:done", map[string]any{
+				"root":  absRoot,
+				"error": err.Error(),
+			})
+			return
+		}
+		runtime.EventsEmit(a.ctx, "index:done", map[string]any{
+			"root":    absRoot,
+			"files":   tree.Stats.Files,
+			"dirs":    tree.Stats.Dirs,
+			"bytes":   tree.Stats.TotalBytes,
+			"backend": tree.Backend,
+		})
+	}()
+	return "started", nil
+}
+
+func (a *App) SearchDrive(query, root, ext, kind string, limit int) (fileops.SearchResult, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	tree, err := a.getOrLoadTree(root, false)
+	if err != nil {
+		return fileops.SearchResult{}, err
+	}
+	start := time.Now()
+	res := fileops.Search(tree, fileops.SearchOptions{
+		Query:      query,
+		Extension:  ext,
+		TypeFilter: kind,
+		Limit:      limit,
+	})
+	res.SearchMs = float64(time.Since(start).Microseconds()) / 1000.0
+	return res, nil
+}
+
+// --- Multi-threaded file transfers ---
+
+func (a *App) StartTransfer(req TransferReq) ([]string, error) {
+	if len(req.Sources) == 0 || strings.TrimSpace(req.DestDir) == "" {
+		return nil, fmt.Errorf("source and destination are required")
+	}
+	var ids []string
+	destClean := filepath.Clean(req.DestDir)
+	for _, rawSrc := range req.Sources {
+		src := filepath.Clean(rawSrc)
+		if _, err := os.Stat(src); err != nil {
+			return nil, fmt.Errorf("source missing: %s", src)
+		}
+		dst := destClean
+		if fi, err := os.Stat(src); err == nil && fi.IsDir() {
+			if di, dErr := os.Stat(destClean); dErr == nil && di.IsDir() {
+				base := filepath.Base(src)
+				if !strings.EqualFold(filepath.Base(destClean), base) {
+					dst = filepath.Join(destClean, base)
+				}
+			}
+		}
+
+		a.mu.Lock()
+		a.transferSeq++
+		id := fmt.Sprintf("tx-%d", a.transferSeq)
+		ctx, cancel := context.WithCancel(context.Background())
+		a.transferCanc[id] = cancel
+		a.mu.Unlock()
+		ids = append(ids, id)
+
+		label := filepath.Base(src)
+		go func(txID, s, d, lbl string, c context.Context) {
+			defer func() {
+				a.mu.Lock()
+				delete(a.transferCanc, txID)
+				a.mu.Unlock()
+			}()
+			rep, err := fileops.Transfer(c, s, d, fileops.TransferOptions{
+				Engine:       req.Engine,
+				Move:         req.Move,
+				Workers:      req.Workers,
+				Conflict:     fileops.ConflictMode(req.Conflict),
+				Verify:       req.Verify,
+				PreserveTime: true,
+				Progress: func(p fileops.TransferProgress) {
+					if a.ctx == nil {
+						return
+					}
+					runtime.EventsEmit(a.ctx, "transfer:progress", TransferEvent{
+						ID:          txID,
+						Label:       lbl,
+						Src:         s,
+						Dst:         d,
+						Mode:        req.Engine,
+						FilesDone:   p.FilesDone,
+						TotalFiles:  p.TotalFiles,
+						BytesDone:   p.BytesDone,
+						TotalBytes:  p.TotalBytes,
+						BytesPerSec: p.BytesPerSec,
+						ETASec:      p.ETA.Seconds(),
+					})
+				},
+			})
+			ev := TransferEvent{
+				ID:          txID,
+				Label:       lbl,
+				Src:         s,
+				Dst:         d,
+				Mode:        rep.Mode,
+				FilesDone:   rep.FilesCopied,
+				TotalFiles:  rep.FilesCopied + rep.FilesSkipped + rep.FilesFailed,
+				BytesDone:   rep.BytesCopied,
+				TotalBytes:  rep.BytesCopied,
+				BytesPerSec: rep.AvgBytesPerS,
+				ElapsedMs:   rep.ElapsedMs,
+				Skipped:     rep.FilesSkipped,
+				Failed:      rep.FilesFailed,
+				Done:        true,
+			}
+			if err == context.Canceled {
+				ev.Cancelled = true
+			} else if err != nil {
+				ev.Error = err.Error()
+			}
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "transfer:done", ev)
+			}
+		}(id, src, dst, label, ctx)
+	}
+	return ids, nil
+}
+
+func (a *App) CancelTransfer(id string) {
+	a.mu.Lock()
+	cancel := a.transferCanc[id]
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// --- Storage tools ---
+
+func (a *App) ScanQuickBloat() (QuickBloatSummary, error) {
+	start := time.Now()
+	list, err := rules.LoadEmbedded()
+	if err != nil {
+		return QuickBloatSummary{}, err
+	}
+	findings, err := rules.Evaluate(a.ctx, list, rules.MatchOptions{Now: start})
+	if err != nil {
+		return QuickBloatSummary{}, err
+	}
+	var safeB, cacheB, revB uint64
+	for _, f := range findings {
+		switch f.Rule.Tier {
+		case rules.TierSafe:
+			safeB += f.ReclaimBytes
+		case rules.TierCache:
+			cacheB += f.ReclaimBytes
+		case rules.TierReview:
+			revB += f.ReclaimBytes
+		}
+	}
+	return QuickBloatSummary{
+		ElapsedMs:   time.Since(start).Milliseconds(),
+		SafeBytes:   safeB,
+		CacheBytes:  cacheB,
+		ReviewBytes: revB,
+		Findings:    findings,
+	}, nil
+}
+
+func (a *App) ApplyClean(ruleIDs []string, recycle bool) (cleaner.Summary, error) {
+	list, err := rules.LoadEmbedded()
+	if err != nil {
+		return cleaner.Summary{}, err
+	}
+	idFilter := map[string]bool{}
+	for _, id := range ruleIDs {
+		idFilter[id] = true
+	}
+	if len(idFilter) == 0 {
+		return cleaner.Summary{}, fmt.Errorf("select at least one rule to clean")
+	}
+	findings, err := rules.Evaluate(a.ctx, list, rules.MatchOptions{
+		Now:          time.Now(),
+		RuleIDFilter: idFilter,
+	})
+	if err != nil {
+		return cleaner.Summary{}, err
+	}
+	return cleaner.Execute(a.ctx, findings, cleaner.Options{
+		Apply:   true,
+		Recycle: recycle,
+	})
+}
+
+func (a *App) GetApps(root string, includeMSIX bool) (apps.Report, error) {
+	start := time.Now()
+	installed, err := apps.ListInstalled(false)
+	if err != nil {
+		return apps.Report{}, err
+	}
+	if includeMSIX {
+		installed = append(installed, apps.ListAppxPackages()...)
+	}
+	tree, err := a.getOrLoadTree(root, true)
+	if err != nil {
+		return apps.Report{}, err
+	}
+	rep := apps.Correlate(installed, tree, apps.DefaultEnvRoots(), "actual")
+	rep.ElapsedMs = time.Since(start).Milliseconds()
+	return rep, nil
+}
+
+func (a *App) GetCategories(root string) (fileops.CategoriesReport, error) {
+	tree, err := a.getOrLoadTree(root, true)
+	if err != nil {
+		return fileops.CategoriesReport{}, err
+	}
+	return fileops.Categorize(tree), nil
+}
+
+func (a *App) GetProjects(root string, olderThanDays int) (fileops.ProjectsReport, error) {
+	tree, err := a.getOrLoadTree(root, true)
+	if err != nil {
+		return fileops.ProjectsReport{}, err
+	}
+	return fileops.FindProjectBloat(tree, olderThanDays, time.Now()), nil
+}
+
+func (a *App) GetDupes(root string, minSizeMB int) (fileops.DupeReport, error) {
+	if minSizeMB <= 0 {
+		minSizeMB = 5
+	}
+	start := time.Now()
+	tree, err := a.getOrLoadTree(root, true)
+	if err != nil {
+		return fileops.DupeReport{}, err
+	}
+	rep, err := fileops.FindDupes(a.ctx, tree, uint64(minSizeMB)*1024*1024, 50, 8)
+	if err != nil {
+		return fileops.DupeReport{}, err
+	}
+	rep.ElapsedMs = time.Since(start).Milliseconds()
+	return rep, nil
+}
+
+func (a *App) GetTidy(root string) (fileops.TidyReport, error) {
+	tree, err := a.getOrLoadTree(root, true)
+	if err != nil {
+		return fileops.TidyReport{}, err
+	}
+	return fileops.FindTidyItems(tree, 100), nil
+}
+
+func (a *App) PickFolder(title string) (string, error) {
+	if a.ctx == nil {
+		return "", nil
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: title})
+}

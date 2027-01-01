@@ -1,0 +1,139 @@
+import React from 'react';
+
+interface IconProps {
+  size?: number;
+  className?: string;
+}
+
+export const FolderIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg width={size} height={size} viewBox="0 0 20 20" className={className} aria-hidden="true">
+    <path d="M2 5.2A1.7 1.7 0 0 1 3.7 3.5h3.56c.48 0 .93.2 1.25.55L9.8 5.4h6.5A1.7 1.7 0 0 1 18 7.1v7.7a1.7 1.7 0 0 1-1.7 1.7H3.7A1.7 1.7 0 0 1 2 14.8V5.2Z" fill="#e6b432" />
+    <path d="M2 7.2h16v7.6a1.7 1.7 0 0 1-1.7 1.7H3.7A1.7 1.7 0 0 1 2 14.8V7.2Z" fill="#f7cf54" />
+    <path d="M2 7.2h16v1H2z" fill="rgba(255,255,255,0.35)" />
+  </svg>
+);
+
+export const DriveIcon: React.FC<IconProps & { critical?: boolean }> = ({ size = 36, critical }) => (
+  <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
+    <rect x="4" y="13" width="32" height="17" rx="3" fill="#7c8794" />
+    <path d="M7 13h26l2.5 10.5H4.5L7 13Z" fill="#b4bec9" />
+    <rect x="4" y="23" width="32" height="7" rx="2.5" fill="#4f5862" />
+    <rect x="8" y="25.5" width="4" height="2" rx="1" fill={critical ? '#ff6b6b' : '#4cc2ff'} />
+    <rect x="14" y="25.5" width="18" height="2" rx="1" fill="#2b3137" />
+    <rect x="4.5" y="13" width="31" height="1" fill="rgba(255,255,255,0.45)" />
+  </svg>
+);
+
+export const DriveMiniIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="1.5" y="5" width="13" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.25" />
+    <path d="M2.5 5 4 2.5h8L13.5 5" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+    <circle cx="11.5" cy="8.5" r="1" fill="#4cc2ff" />
+  </svg>
+);
+
+export const ComputerIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.25" stroke="currentColor" strokeWidth="1.25" />
+    <path d="M5.5 13.5h5M8 11v2.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+  </svg>
+);
+
+export const FileGlyph: React.FC<{ ext: string; size?: number }> = ({ ext, size = 16 }) => {
+  let stripe = '#8a94a0';
+  if (['.go', '.ts', '.tsx', '.js', '.jsx', '.py', '.rs', '.json', '.md'].includes(ext)) stripe = '#4cc2ff';
+  else if (['.zip', '.7z', '.rar', '.tar', '.gz', '.iso'].includes(ext)) stripe = '#d99b26';
+  else if (['.pdf'].includes(ext)) stripe = '#e05a47';
+  else if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) stripe = '#52b788';
+  else if (['.mp4', '.mkv', '.mov', '.mp3', '.wav'].includes(ext)) stripe = '#9c8ade';
+  else if (['.exe', '.msi', '.dll'].includes(ext)) stripe = '#5aa2e6';
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3.5 1.8h5.8L12.5 5v9.2a.8.8 0 0 1-.8.8H3.5a.8.8 0 0 1-.8-.8V2.6a.8.8 0 0 1 .8-.8Z" fill="var(--doc-bg)" stroke="var(--doc-border)" strokeWidth="1" />
+      <path d="M9.2 1.8V5h3.3" stroke="var(--doc-border)" strokeWidth="1" />
+      <rect x="4.6" y="7.6" width="6.8" height="1.4" rx="0.7" fill={stripe} />
+      <rect x="4.6" y="10.4" width="4.8" height="1.3" rx="0.65" fill="var(--doc-line)" />
+    </svg>
+  );
+};
+
+export const NavIcon: React.FC<{ kind: string; size?: number }> = ({ kind, size = 16 }) => {
+  const s = { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  switch (kind) {
+    case 'downloads':
+      return <svg {...s}><path d="M8 2.2v7.6m0 0-3-3m3 3 3-3M2.8 12.8h10.4" /></svg>;
+    case 'documents':
+      return <svg {...s}><path d="M3.5 2h6l3 3v9H3.5z" /><path d="M9.2 2v3h3M5.5 8.5h5M5.5 11h3.5" /></svg>;
+    case 'desktop':
+      return <svg {...s}><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.2" /><path d="M5.5 13.5h5M8 11v2.5" /></svg>;
+    case 'pictures':
+      return <svg {...s}><rect x="2" y="2.5" width="12" height="11" rx="1.3" /><circle cx="5.6" cy="6" r="1.1" /><path d="m2.5 11.5 3.6-3.2 2.7 2.4 2.1-1.9 2.6 2.7" /></svg>;
+    case 'videos':
+      return <svg {...s}><rect x="1.8" y="3.5" width="9" height="9" rx="1.2" /><path d="m10.8 6.5 3.4-2v7l-3.4-2" /></svg>;
+    case 'music':
+      return <svg {...s}><path d="M6.5 11.8V3.5l6.5-1.3v8.2" /><circle cx="4.7" cy="11.8" r="1.8" /><circle cx="11.2" cy="10.5" r="1.8" /></svg>;
+    case 'cleanup':
+      return <svg {...s}><path d="M3 13.5h10M5.2 13.5l1.6-6.2M8 13.5l.8-6.2M10.8 13.5l-.5-6.2M4.5 7.3h7l-.8-2.2H5.3zM8 2.2v2.9" /></svg>;
+    case 'apps':
+      return <svg {...s}><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1" /><rect x="9" y="2.2" width="4.8" height="4.8" rx="1" /><rect x="2.2" y="9" width="4.8" height="4.8" rx="1" /><rect x="9" y="9" width="4.8" height="4.8" rx="1" /></svg>;
+    case 'projects':
+      return <svg {...s}><path d="M5.5 5 2.5 8l3 3M10.5 5l3 3-3 3M9 3.5l-2 9" /></svg>;
+    case 'dupes':
+      return <svg {...s}><rect x="5.5" y="5.5" width="8" height="8" rx="1.2" /><path d="M10.5 5.5V3.7A1.2 1.2 0 0 0 9.3 2.5H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8" /></svg>;
+    case 'categories':
+      return <svg {...s}><path d="M8 2v6h6A6 6 0 1 1 8 2Z" /><path d="M10 1.8A6 6 0 0 1 14.2 6H10z" /></svg>;
+    case 'tidy':
+      return <svg {...s}><path d="M2.5 4.2h11M2.5 8h7.5M2.5 11.8h5M10.5 11.2l1.4 1.4 2.4-3" /></svg>;
+    default:
+      return <FolderIcon size={size} />;
+  }
+};
+
+export const BackIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M13 8H3.5m0 0L7.5 4m-4 4 4 4" /></svg>
+);
+export const ForwardIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8h9.5m0 0L8.5 4m4 4-4 4" /></svg>
+);
+export const UpIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M8 13V3.5m0 0L4 7.5m4-4 4 4" /></svg>
+);
+export const RefreshIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"><path d="M13.2 8A5.2 5.2 0 1 1 11.6 4.2L13.5 6m0-3.2V6h-3.2" /></svg>
+);
+export const SearchIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.3 3.3" /></svg>
+);
+export const PlusIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
+);
+export const ChevronRightIcon = () => (
+  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
+);
+export const CutIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"><circle cx="4.5" cy="11.5" r="2" /><circle cx="11.5" cy="11.5" r="2" /><path d="M5.9 10.1 12 3M10.1 10.1 4 3" /></svg>
+);
+export const CopyIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"><rect x="5.5" y="5.5" width="8" height="8.2" rx="1.2" /><path d="M10.5 5.5V3.4A1.1 1.1 0 0 0 9.4 2.3H3.6a1.1 1.1 0 0 0-1.1 1.1v6.1a1.1 1.1 0 0 0 1.1 1.1h1.9" /></svg>
+);
+export const PasteIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3.5" width="10" height="10.5" rx="1.2" /><path d="M6 3.5V2.3h4v1.2M6 7.5h4M6 10h4" /></svg>
+);
+export const RenameIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 11.5h11M4.5 9.2l6.2-6.2 2.3 2.3-6.2 6.2H4.5z" /></svg>
+);
+export const TrashIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"><path d="M2.8 4.2h10.4M6 4.2V2.6h4v1.6M4.2 4.2l.7 9.2h6.2l.7-9.2M6.7 7v4M9.3 7v4" /></svg>
+);
+export const SunMoonIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"><path d="M12.8 10.2A5.3 5.3 0 0 1 5.8 3.2a5.5 5.5 0 1 0 7 7Z" /></svg>
+);
+export const CloseIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1"><path d="M1 1l8 8M9 1 1 9" /></svg>
+);
+export const MinIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1"><path d="M1 5h8" /></svg>
+);
+export const MaxIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1"><rect x="1.2" y="1.2" width="7.6" height="7.6" /></svg>
+);

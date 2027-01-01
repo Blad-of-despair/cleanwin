@@ -9,6 +9,12 @@ import (
 	"strings"
 )
 
+// IsProtectedPath reports whether candidate is a Windows OS root, critical system directory,
+// top-level shared program/data root, or user personal folder root that must never be deleted.
+func IsProtectedPath(candidate string) (bool, string) {
+	return isProtectedPath(candidate)
+}
+
 // isProtectedPath checks whether candidate is a Windows OS root, critical system directory,
 // top-level shared program/data root, or user personal folder root that must NEVER be deleted
 // (even if a user passes a misconfigured custom --rules file).

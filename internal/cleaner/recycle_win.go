@@ -34,6 +34,11 @@ type shFileOpStructW struct {
 	lpszProgressTitle     *uint16
 }
 
+// MoveToRecycleBin moves a file or directory to the Windows Recycle Bin.
+func MoveToRecycleBin(path string) error {
+	return moveToRecycleBin(path)
+}
+
 // moveToRecycleBin moves a file or directory to the Windows Recycle Bin using SHFileOperationW.
 func moveToRecycleBin(path string) error {
 	utf16Path, err := syscall.UTF16FromString(path)

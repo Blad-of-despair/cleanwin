@@ -21,3 +21,7 @@ Thumbs.db
 .DS_Store
 .vscode/
 .idea/
+
+# Frontend build & deps
+desktop/frontend/node_modules/
+desktop/frontend/dist/
