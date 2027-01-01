@@ -19,14 +19,18 @@ import (
 )
 
 const (
-	largeFileThreshold = 4 * 1024 * 1024 // 4 MB
-	progressContinue   = 0
-	progressCancel     = 1
+	largeFileThreshold    = 4 * 1024 * 1024 // 4 MB
+	progressContinue      = 0
+	progressCancel        = 1
+	findExInfoBasic       = 1
+	findExSearchNameMatch = 0
+	findFirstExLargeFetch = 2
 )
 
 var (
-	k32Copy         = windows.NewLazySystemDLL("kernel32.dll")
-	procCopyFileExW = k32Copy.NewProc("CopyFileExW")
+	k32Copy             = windows.NewLazySystemDLL("kernel32.dll")
+	procCopyFileExW     = k32Copy.NewProc("CopyFileExW")
+	procFindFirstFileEx = k32Copy.NewProc("FindFirstFileExW")
 
 	progSeq   atomic.Uintptr
 	progTable sync.Map // uintptr -> *copyProgState
@@ -114,16 +118,17 @@ type TransferReport struct {
 }
 
 type copyTask struct {
-	src     string
-	dst     string
-	size    uint64
-	modTime time.Time
+	src  string
+	dst  string
+	size uint64
 }
 
-// Transfer performs an accelerated hybrid Win32 copy or move:
+// Transfer performs an accelerated streaming hybrid Win32 copy or move:
 //   - Same-volume moves use O(1) MoveFileExW metadata rename.
-//   - Small/medium files (< 4 MB) run across a parallel worker pool (8-16 workers).
-//   - Large files (>= 4 MB) run through native kernel CopyFileExW with live progress & instant cancel.
+//   - Discovery uses FindFirstFileExW (FindExInfoBasic + LARGE_FETCH) and streams
+//     files straight into parallel workers with zero per-file stat or Chtimes overhead.
+//   - Small/medium files (< 4 MB) run across 8-16 parallel CopyFileExW workers.
+//   - Large files (>= 4 MB) run across 4 dedicated CopyFileExW workers with live progress.
 func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (TransferReport, error) {
 	start := time.Now()
 	absSrc, err := filepath.Abs(src)
@@ -167,102 +172,41 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		}
 	}
 
+	// Check if destination already exists; if brand-new, skip per-file Lstat conflict checks.
+	_, dstStatErr := os.Lstat(absDst)
+	dstFresh := os.IsNotExist(dstStatErr)
+
 	mode := "copy"
 	if opts.Move {
 		sameVol := strings.EqualFold(filepath.VolumeName(absSrc), filepath.VolumeName(absDst))
-		if sameVol && !opts.Verify {
-			if _, statErr := os.Lstat(absDst); os.IsNotExist(statErr) {
-				if err := os.MkdirAll(filepath.Dir(absDst), 0o755); err == nil {
-					if mvErr := moveFileInstant(absSrc, absDst); mvErr == nil {
-						var bytes, files uint64
-						if !srcInfo.IsDir() {
-							bytes = uint64(srcInfo.Size())
-							files = 1
-						}
-						elapsed := time.Since(start)
-						return TransferReport{
-							Src:          absSrc,
-							Dst:          absDst,
-							Mode:         "move-instant",
-							Workers:      1,
-							FilesCopied:  files,
-							BytesCopied:  bytes,
-							ElapsedMs:    elapsed.Milliseconds(),
-							AvgBytesPerS: bytesPerSec(bytes, elapsed),
-						}, nil
+		if sameVol && !opts.Verify && dstFresh {
+			if err := os.MkdirAll(filepath.Dir(absDst), 0o755); err == nil {
+				if mvErr := moveFileInstant(absSrc, absDst); mvErr == nil {
+					var bytes, files uint64
+					if !srcInfo.IsDir() {
+						bytes = uint64(srcInfo.Size())
+						files = 1
 					}
+					elapsed := time.Since(start)
+					return TransferReport{
+						Src:          absSrc,
+						Dst:          absDst,
+						Mode:         "move-instant",
+						Workers:      1,
+						FilesCopied:  files,
+						BytesCopied:  bytes,
+						ElapsedMs:    elapsed.Milliseconds(),
+						AvgBytesPerS: bytesPerSec(bytes, elapsed),
+					}, nil
 				}
 			}
 		}
 		mode = "move-cross-volume"
 	}
 
-	// Gather copy tasks and create destination directory skeleton upfront.
-	var smallTasks, largeTasks []copyTask
-	var totalBytes, totalFiles uint64
-
-	if !srcInfo.IsDir() {
-		target := absDst
-		if di, err := os.Stat(absDst); err == nil && di.IsDir() {
-			target = filepath.Join(absDst, filepath.Base(absSrc))
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return TransferReport{}, err
-		}
-		t := copyTask{src: absSrc, dst: target, size: uint64(srcInfo.Size()), modTime: srcInfo.ModTime()}
-		totalBytes = t.size
-		totalFiles = 1
-		if t.size >= largeFileThreshold {
-			largeTasks = append(largeTasks, t)
-		} else {
-			smallTasks = append(smallTasks, t)
-		}
-	} else {
-		if err := os.MkdirAll(absDst, 0o755); err != nil {
-			return TransferReport{}, err
-		}
-		walkErr := filepath.WalkDir(absSrc, func(p string, d os.DirEntry, wErr error) error {
-			if wErr != nil {
-				return nil
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if d.Type()&os.ModeSymlink != 0 {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			rel, err := filepath.Rel(absSrc, p)
-			if err != nil {
-				return nil
-			}
-			target := filepath.Join(absDst, rel)
-			if d.IsDir() {
-				return os.MkdirAll(target, 0o755)
-			}
-			info, err := d.Info()
-			if err != nil {
-				return nil
-			}
-			sz := uint64(info.Size())
-			t := copyTask{src: p, dst: target, size: sz, modTime: info.ModTime()}
-			totalBytes += sz
-			totalFiles++
-			if sz >= largeFileThreshold {
-				largeTasks = append(largeTasks, t)
-			} else {
-				smallTasks = append(smallTasks, t)
-			}
-			return nil
-		})
-		if walkErr != nil {
-			return TransferReport{}, walkErr
-		}
-	}
-
 	var (
+		totalFiles   atomic.Uint64
+		totalBytes   atomic.Uint64
 		filesDone    atomic.Uint64
 		filesCopied  atomic.Uint64
 		filesSkipped atomic.Uint64
@@ -298,19 +242,20 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		if force || lastProg.CompareAndSwap(prev, now) {
 			elapsed := time.Since(start)
 			doneB := bytesDone.Load()
-			if doneB > totalBytes {
-				doneB = totalBytes
+			totB := totalBytes.Load()
+			if totB > 0 && doneB > totB {
+				doneB = totB
 			}
 			bps := bytesPerSec(doneB, elapsed)
 			var eta time.Duration
-			if bps > 0 && totalBytes > doneB {
-				eta = time.Duration(float64(totalBytes-doneB)/bps) * time.Second
+			if bps > 0 && totB > doneB {
+				eta = time.Duration(float64(totB-doneB)/bps) * time.Second
 			}
 			opts.Progress(TransferProgress{
 				FilesDone:   filesDone.Load(),
-				TotalFiles:  totalFiles,
+				TotalFiles:  totalFiles.Load(),
 				BytesDone:   doneB,
-				TotalBytes:  totalBytes,
+				TotalBytes:  totB,
 				BytesPerSec: bps,
 				Elapsed:     elapsed,
 				ETA:         eta,
@@ -327,51 +272,46 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		failMu.Unlock()
 	}
 
-	runPool := func(tasks []copyTask, poolSize int, useProgressCB bool) {
-		if len(tasks) == 0 {
-			return
-		}
-		if poolSize > len(tasks) {
-			poolSize = len(tasks)
-		}
-		ch := make(chan copyTask, len(tasks))
-		for _, t := range tasks {
-			ch <- t
-		}
-		close(ch)
+	smallCh := make(chan copyTask, 4096)
+	largeCh := make(chan copyTask, 256)
 
-		var wg sync.WaitGroup
-		for i := 0; i < poolSize; i++ {
-			wg.Add(1)
+	var workerWG sync.WaitGroup
+	startWorkers := func(ch <-chan copyTask, count int, useProgressCB bool) {
+		for i := 0; i < count; i++ {
+			workerWG.Add(1)
 			go func() {
-				defer wg.Done()
+				defer workerWG.Done()
 				for t := range ch {
 					if ctx.Err() != nil {
 						return
 					}
-					dstPath, skip := resolveConflict(t.dst, opts.Conflict)
-					if skip {
-						filesSkipped.Add(1)
-						filesDone.Add(1)
-						bytesDone.Add(t.size)
-						emitProgress(false)
-						continue
+					dstPath := t.dst
+					if !dstFresh || opts.Conflict == ConflictRename {
+						var skip bool
+						dstPath, skip = resolveConflict(t.dst, opts.Conflict)
+						if skip {
+							filesSkipped.Add(1)
+							filesDone.Add(1)
+							bytesDone.Add(t.size)
+							emitProgress(false)
+							continue
+						}
 					}
 
 					var reported uint64
-					var err error
+					var cpErr error
 					if useProgressCB {
-						reported, err = copyFileKernel(t.src, dstPath, &bytesDone, &cancelFlag, emitProgress)
+						reported, cpErr = copyFileKernel(t.src, dstPath, &bytesDone, &cancelFlag, emitProgress)
 					} else {
-						err = copyFileKernelSimple(t.src, dstPath, &cancelFlag)
-						if err == nil {
+						cpErr = copyFileKernelSimple(t.src, dstPath, &cancelFlag)
+						if cpErr == nil {
 							bytesDone.Add(t.size)
 						}
 					}
 
-					if err != nil {
+					if cpErr != nil {
 						if ctx.Err() == nil {
-							recordFail(fmt.Sprintf("%s: %v", t.src, err))
+							recordFail(fmt.Sprintf("%s: %v", t.src, cpErr))
 						}
 					} else if opts.Verify {
 						h1, e1 := hashFullFile(t.src)
@@ -396,39 +336,96 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 							_ = os.Remove(t.src)
 						}
 					}
-					if opts.PreserveTime && err == nil && !t.modTime.IsZero() {
-						// CopyFileExW preserves timestamps natively; touch only if caller changed target.
-						_ = os.Chtimes(dstPath, t.modTime, t.modTime)
-					}
 					filesDone.Add(1)
 					emitProgress(false)
 				}
 			}()
 		}
-		wg.Wait()
 	}
 
-	// Small/medium pool and dedicated large-file CopyFileExW pool run concurrently.
-	var topWG sync.WaitGroup
-	if len(smallTasks) > 0 {
-		topWG.Add(1)
-		go func() {
-			defer topWG.Done()
-			runPool(smallTasks, workers, false)
-		}()
+	largeWorkers := 4
+	if workers < largeWorkers {
+		largeWorkers = workers
 	}
-	if len(largeTasks) > 0 {
-		topWG.Add(1)
-		go func() {
-			defer topWG.Done()
-			largeWorkers := 2
-			if workers < largeWorkers {
-				largeWorkers = workers
+	// Start workers immediately so copying overlaps with directory enumeration!
+	startWorkers(smallCh, workers, false)
+	startWorkers(largeCh, largeWorkers, true)
+
+	// Producer: stream discovered files directly into smallCh / largeCh via FindFirstFileExW.
+	if !srcInfo.IsDir() {
+		target := absDst
+		if di, err := os.Stat(absDst); err == nil && di.IsDir() {
+			target = filepath.Join(absDst, filepath.Base(absSrc))
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			close(smallCh)
+			close(largeCh)
+			workerWG.Wait()
+			return TransferReport{}, err
+		}
+		sz := uint64(srcInfo.Size())
+		totalFiles.Add(1)
+		totalBytes.Add(sz)
+		t := copyTask{src: absSrc, dst: target, size: sz}
+		if sz >= largeFileThreshold {
+			largeCh <- t
+		} else {
+			smallCh <- t
+		}
+	} else {
+		if err := os.MkdirAll(absDst, 0o755); err != nil {
+			close(smallCh)
+			close(largeCh)
+			workerWG.Wait()
+			return TransferReport{}, err
+		}
+		type dirPair struct {
+			src string
+			dst string
+		}
+		stack := []dirPair{{src: absSrc, dst: absDst}}
+		for len(stack) > 0 {
+			if ctx.Err() != nil {
+				break
 			}
-			runPool(largeTasks, largeWorkers, true)
-		}()
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+
+			entries, rErr := enumDirFast(cur.src)
+			if rErr != nil {
+				continue
+			}
+			for i := range entries {
+				d := &entries[i]
+				name := syscall.UTF16ToString(d.FileName[:])
+				attrs := d.FileAttributes
+				// Skip symlinks/junctions to prevent infinite traversal loops.
+				if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+					continue
+				}
+				sp := filepath.Join(cur.src, name)
+				dp := filepath.Join(cur.dst, name)
+				if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+					_ = os.Mkdir(dp, 0o755)
+					stack = append(stack, dirPair{src: sp, dst: dp})
+					continue
+				}
+				sz := uint64(d.FileSizeHigh)<<32 | uint64(d.FileSizeLow)
+				totalFiles.Add(1)
+				totalBytes.Add(sz)
+				t := copyTask{src: sp, dst: dp, size: sz}
+				if sz >= largeFileThreshold {
+					largeCh <- t
+				} else {
+					smallCh <- t
+				}
+			}
+		}
 	}
-	topWG.Wait()
+
+	close(smallCh)
+	close(largeCh)
+	workerWG.Wait()
 	emitProgress(true)
 
 	// Clean up emptied source directories on cross-volume move when no files failed.
@@ -452,6 +449,49 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		AvgBytesPerS:  bytesPerSec(bc, elapsed),
 		FailedSamples: failSamples,
 	}, ctx.Err()
+}
+
+func enumDirFast(dir string) ([]windows.Win32finddata, error) {
+	trimmed := strings.TrimRight(dir, `\`)
+	if !strings.HasPrefix(trimmed, `\\?\`) && len(trimmed) >= 240 {
+		trimmed = `\\?\` + trimmed
+	}
+	pattern, err := windows.UTF16PtrFromString(trimmed + `\*`)
+	if err != nil {
+		return nil, err
+	}
+	var data windows.Win32finddata
+	r1, _, callErr := procFindFirstFileEx.Call(
+		uintptr(unsafe.Pointer(pattern)),
+		findExInfoBasic,
+		uintptr(unsafe.Pointer(&data)),
+		findExSearchNameMatch,
+		0,
+		findFirstExLargeFetch,
+	)
+	handle := windows.Handle(r1)
+	if handle == windows.InvalidHandle {
+		if callErr == windows.ERROR_FILE_NOT_FOUND || callErr == windows.ERROR_NO_MORE_FILES {
+			return nil, nil
+		}
+		return nil, callErr
+	}
+	defer windows.FindClose(handle)
+
+	out := make([]windows.Win32finddata, 0, 32)
+	for {
+		name := syscall.UTF16ToString(data.FileName[:])
+		if name != "." && name != ".." {
+			out = append(out, data)
+		}
+		if err := windows.FindNextFile(handle, &data); err != nil {
+			if err == windows.ERROR_NO_MORE_FILES {
+				break
+			}
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 func resolveConflict(dst string, mode ConflictMode) (string, bool) {
