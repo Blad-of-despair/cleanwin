@@ -33,6 +33,13 @@ go build -trimpath -ldflags="-s -w" -o cleanwin.exe ./cmd/cleanwin
 .\cleanwin.exe apps --top 25
 .\cleanwin.exe apps --sort diff
 
+# Fast file manager commands
+.\cleanwin.exe search "ollama" C:\Users
+.\cleanwin.exe categories C:\
+.\cleanwin.exe dupes C:\Users --min-size 10MB
+.\cleanwin.exe cp D:\src D:\dst --workers 16 --verify
+.\cleanwin.exe mv D:\old D:\new
+
 # Preview safe cleanup (dry-run)
 .\cleanwin.exe clean --tier safe
 
@@ -55,6 +62,7 @@ Every command supports `--json` for scripting and future UI integration.
 - `internal/rules/` — embedded `rules.json` catalog (`go:embed`), optional JSON override merge (`--rules`), env expansion, age/process guards, scoped npm-orphan matcher
 - `internal/analyzer/` — top directories, largest files, and extension rollups
 - `internal/apps/` — Registry Uninstall reader (`HKLM`/`WOW6432Node`/`HKCU`) + in-memory `Tree` correlation for actual per-app disk usage
+- `internal/fileops/` — fast in-memory `search`, mutually exclusive `categories`, 3-stage `dupes`, and parallel Win32 `cp`/`mv` engine
 - `internal/cleaner/` — dry-run planner, hardcoded OS/user-folder denylist, `EvalSymlinks` parent junction check, locked-file skipping, Recycle Bin (`SHFileOperationW`), JSON audit log
 - `internal/report/` — human text formatter and JSON serializer
 

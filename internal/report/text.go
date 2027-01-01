@@ -8,6 +8,7 @@ import (
 	"cleanwin/internal/analyzer"
 	"cleanwin/internal/apps"
 	"cleanwin/internal/cleaner"
+	"cleanwin/internal/fileops"
 	"cleanwin/internal/rules"
 	"cleanwin/internal/scanner"
 )
@@ -248,4 +249,75 @@ func formatSignedBytes(d int64) string {
 		return "+" + FormatBytes(uint64(d))
 	}
 	return "-" + FormatBytes(uint64(-d))
+}
+
+// WriteSearchText prints fast search matches.
+func WriteSearchText(w io.Writer, res fileops.SearchResult) {
+	fmt.Fprintf(w, "Found %d match(es) for %q under %s (search: %.1fms)\n\n",
+		res.TotalMatches, res.Query, res.Root, res.SearchMs)
+	if len(res.Hits) == 0 {
+		return
+	}
+	for _, h := range res.Hits {
+		kind := "FILE"
+		if h.IsDir {
+			kind = "DIR "
+		}
+		fmt.Fprintf(w, "  %s  %9s  %s\n", kind, FormatBytes(h.Size), h.Path)
+	}
+	if res.TotalMatches > len(res.Hits) {
+		fmt.Fprintf(w, "\nShowing top %d of %d matches (pass --limit to show more)\n", len(res.Hits), res.TotalMatches)
+	}
+}
+
+// WriteCategoriesText prints mutually exclusive storage buckets.
+func WriteCategoriesText(w io.Writer, rep fileops.CategoriesReport) {
+	fmt.Fprintf(w, "Storage categories under %s (%s across %d files)\n\n",
+		rep.Root, FormatBytes(rep.TotalBytes), rep.TotalFiles)
+	fmt.Fprintf(w, "%-32s %10s %7s %10s  %s\n", "CATEGORY", "SIZE", "SHARE", "FILES", "INCLUDES")
+	fmt.Fprintln(w, strings.Repeat("-", 98))
+	for _, c := range rep.Categories {
+		fmt.Fprintf(w, "%-32s %10s %6.1f%% %10d  %s\n",
+			c.Name, FormatBytes(c.Size), c.SharePct, c.FileCount, c.Note)
+	}
+}
+
+// WriteDupesText prints duplicate file groups sorted by wasted bytes.
+func WriteDupesText(w io.Writer, rep fileops.DupeReport) {
+	fmt.Fprintf(w, "Duplicate scan under %s (min: %s | %.2fs)\n",
+		rep.Root, FormatBytes(rep.MinSize), float64(rep.ElapsedMs)/1000.0)
+	fmt.Fprintf(w, "Funnel: %d size matches -> %d partial-hash matches -> %d confirmed groups (%s wasted)\n\n",
+		rep.SizeCandidates, rep.PartialCandidates, rep.TotalGroups, FormatBytes(rep.TotalWastedBytes))
+	for i, g := range rep.Groups {
+		fmt.Fprintf(w, "[%d] %s each x %d copies  (wasted: %s, sha256: %s...)\n",
+			i+1, FormatBytes(g.Size), len(g.Paths), FormatBytes(g.WastedBytes), g.Hash[:12])
+		for _, p := range g.Paths {
+			fmt.Fprintf(w, "      %s\n", p)
+		}
+	}
+	if rep.TotalGroups == 0 {
+		fmt.Fprintln(w, "No duplicate files found above threshold.")
+	}
+}
+
+// WriteTransferText prints the final summary for cp/mv operations.
+func WriteTransferText(w io.Writer, rep fileops.TransferReport) {
+	fmt.Fprintf(w, "TRANSFER COMPLETED (%s | workers: %d | %.2fs)\n",
+		rep.Mode, rep.Workers, float64(rep.ElapsedMs)/1000.0)
+	fmt.Fprintf(w, "  From:    %s\n", rep.Src)
+	fmt.Fprintf(w, "  To:      %s\n", rep.Dst)
+	fmt.Fprintf(w, "  Copied:  %d files (%s) at %s/s\n",
+		rep.FilesCopied, FormatBytes(rep.BytesCopied), FormatBytes(uint64(rep.AvgBytesPerS)))
+	if rep.Verified {
+		fmt.Fprintln(w, "  Verify:  SHA-256 verified")
+	}
+	if rep.FilesSkipped > 0 {
+		fmt.Fprintf(w, "  Skipped: %d files (conflict policy)\n", rep.FilesSkipped)
+	}
+	if rep.FilesFailed > 0 {
+		fmt.Fprintf(w, "  Failed:  %d files\n", rep.FilesFailed)
+		for _, s := range rep.FailedSamples {
+			fmt.Fprintf(w, "    - %s\n", s)
+		}
+	}
 }

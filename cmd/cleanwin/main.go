@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"cleanwin/internal/analyzer"
 	"cleanwin/internal/apps"
 	"cleanwin/internal/cleaner"
+	"cleanwin/internal/fileops"
 	"cleanwin/internal/report"
 	"cleanwin/internal/rules"
 	"cleanwin/internal/scanner"
@@ -37,6 +39,16 @@ func main() {
 		err = cmdScan(ctx, os.Args[2:])
 	case "apps":
 		err = cmdApps(ctx, os.Args[2:])
+	case "search":
+		err = cmdSearch(ctx, os.Args[2:])
+	case "categories":
+		err = cmdCategories(ctx, os.Args[2:])
+	case "dupes":
+		err = cmdDupes(ctx, os.Args[2:])
+	case "cp":
+		err = cmdTransfer(ctx, os.Args[2:], false)
+	case "mv":
+		err = cmdTransfer(ctx, os.Args[2:], true)
 	case "clean":
 		err = cmdClean(ctx, os.Args[2:])
 	case "rules":
@@ -60,21 +72,28 @@ func printUsage() {
 	fmt.Println(`cleanwin — fast Windows disk analyzer and safe-cleaner
 
 Usage:
-  cleanwin scan [flags] [path]     Analyze disk usage and detect reclaimable bloat (read-only)
-  cleanwin apps [flags] [path]     Show installed apps with Reported vs Actual disk usage
-  cleanwin clean [flags]           Preview or execute safe cleanup by tier or rule ID
-  cleanwin rules list [--json]     List built-in rules, tiers, and safety guards
-  cleanwin version                 Print version
+  cleanwin scan [flags] [path]          Analyze disk usage and detect reclaimable bloat (read-only)
+  cleanwin apps [flags] [path]          Show installed apps with Reported vs Actual disk usage
+  cleanwin search [flags] <query> [dir] Fast in-memory file/folder search
+  cleanwin categories [flags] [path]    Categorize disk usage into mutually exclusive buckets
+  cleanwin dupes [flags] [path]         Find byte-identical duplicates (size -> partial -> SHA-256)
+  cleanwin cp [flags] <src> <dst>       Multi-threaded fast file/folder copy
+  cleanwin mv [flags] <src> <dst>       Instant same-drive move or verified cross-drive move
+  cleanwin clean [flags]                Preview or execute safe cleanup by tier or rule ID
+  cleanwin rules list [--json]          List built-in rules, tiers, and safety guards
+  cleanwin version                      Print version
 
 Examples:
   cleanwin scan --quick
   cleanwin scan C:\ --top 15
   cleanwin apps --top 25
-  cleanwin apps --sort diff
+  cleanwin search "ollama" C:\Users
+  cleanwin categories C:\
+  cleanwin dupes C:\Users --min-size 10MB
+  cleanwin cp D:\src D:\dst --workers 16 --verify
+  cleanwin mv D:\old D:\new
   cleanwin clean --tier safe
-  cleanwin clean --tier safe --apply
-  cleanwin clean --rule npm-cache --apply
-  cleanwin clean --tier safe --recycle --apply`)
+  cleanwin clean --tier safe --apply`)
 }
 
 // reorderArgs moves flag tokens before positional arguments so stdlib flag parses
@@ -354,5 +373,226 @@ func cmdApps(ctx context.Context, args []string) error {
 		return report.WriteJSON(os.Stdout, rep)
 	}
 	report.WriteAppsText(os.Stdout, rep, *top)
+	return nil
+}
+
+func scanTreeWithProgress(ctx context.Context, backend, root string, workers int, jsonOut bool) (*scanner.Tree, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	sc, err := scanner.New(backend, absRoot)
+	if err != nil {
+		return nil, err
+	}
+	var progressCb func(scanner.ScanStats)
+	if !jsonOut {
+		progressCb = func(st scanner.ScanStats) {
+			fmt.Fprintf(os.Stderr, "\rScanning... %d files | %d dirs | %s | %s   ",
+				st.Files, st.Dirs, report.FormatBytes(st.TotalBytes), report.FormatDuration(st.Elapsed))
+		}
+	}
+	tree, err := sc.Scan(ctx, absRoot, scanner.ScanOptions{Workers: workers}, progressCb)
+	if !jsonOut {
+		fmt.Fprintln(os.Stderr)
+	}
+	return tree, err
+}
+
+func parseByteSize(s string) (uint64, error) {
+	s = strings.TrimSpace(strings.ToUpper(s))
+	if s == "" || s == "0" {
+		return 0, nil
+	}
+	mult := uint64(1)
+	switch {
+	case strings.HasSuffix(s, "GB"):
+		mult = 1024 * 1024 * 1024
+		s = strings.TrimSuffix(s, "GB")
+	case strings.HasSuffix(s, "MB"):
+		mult = 1024 * 1024
+		s = strings.TrimSuffix(s, "MB")
+	case strings.HasSuffix(s, "KB"):
+		mult = 1024
+		s = strings.TrimSuffix(s, "KB")
+	case strings.HasSuffix(s, "G"):
+		mult = 1024 * 1024 * 1024
+		s = strings.TrimSuffix(s, "G")
+	case strings.HasSuffix(s, "M"):
+		mult = 1024 * 1024
+		s = strings.TrimSuffix(s, "M")
+	case strings.HasSuffix(s, "K"):
+		mult = 1024
+		s = strings.TrimSuffix(s, "K")
+	case strings.HasSuffix(s, "B"):
+		s = strings.TrimSuffix(s, "B")
+	}
+	val, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || val < 0 {
+		return 0, fmt.Errorf("invalid byte size %q (use e.g. 500KB, 10MB, 1GB)", s)
+	}
+	return uint64(val * float64(mult)), nil
+}
+
+func cmdSearch(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	backend := fs.String("backend", "auto", "Scanner backend: auto, walk, or mft")
+	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
+	ext := fs.String("ext", "", "Filter by file extension (e.g. pdf, mp4)")
+	minSizeArg := fs.String("min-size", "", "Minimum file size (e.g. 1MB, 100MB)")
+	maxSizeArg := fs.String("max-size", "", "Maximum file size")
+	kind := fs.String("type", "", "Filter by type: file or dir")
+	limit := fs.Int("limit", 50, "Maximum results to display")
+	matchPath := fs.Bool("path", false, "Match query against full path instead of filename only")
+	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: cleanwin search [flags] <query> [path]")
+	}
+	query := fs.Arg(0)
+	root := `C:\`
+	if fs.NArg() >= 2 {
+		root = fs.Arg(1)
+	}
+	minBytes, err := parseByteSize(*minSizeArg)
+	if err != nil {
+		return err
+	}
+	maxBytes, err := parseByteSize(*maxSizeArg)
+	if err != nil {
+		return err
+	}
+
+	tree, err := scanTreeWithProgress(ctx, *backend, root, *workers, *jsonOut)
+	if err != nil {
+		return err
+	}
+	sStart := time.Now()
+	res := fileops.Search(tree, fileops.SearchOptions{
+		Query:      query,
+		Extension:  *ext,
+		MinSize:    minBytes,
+		MaxSize:    maxBytes,
+		TypeFilter: *kind,
+		Limit:      *limit,
+		MatchPath:  *matchPath,
+	})
+	res.SearchMs = float64(time.Since(sStart).Microseconds()) / 1000.0
+	if *jsonOut {
+		return report.WriteJSON(os.Stdout, res)
+	}
+	report.WriteSearchText(os.Stdout, res)
+	return nil
+}
+
+func cmdCategories(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("categories", flag.ContinueOnError)
+	backend := fs.String("backend", "auto", "Scanner backend: auto, walk, or mft")
+	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
+	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		return err
+	}
+	root := `C:\`
+	if fs.NArg() > 0 {
+		root = fs.Arg(0)
+	}
+	tree, err := scanTreeWithProgress(ctx, *backend, root, *workers, *jsonOut)
+	if err != nil {
+		return err
+	}
+	rep := fileops.Categorize(tree)
+	if *jsonOut {
+		return report.WriteJSON(os.Stdout, rep)
+	}
+	report.WriteCategoriesText(os.Stdout, rep)
+	return nil
+}
+
+func cmdDupes(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("dupes", flag.ContinueOnError)
+	backend := fs.String("backend", "auto", "Scanner backend: auto, walk, or mft")
+	workers := fs.Int("workers", 0, "Parallel worker count (0 = auto)")
+	minSizeArg := fs.String("min-size", "1MB", "Minimum file size to compare (e.g. 1MB, 10MB)")
+	limit := fs.Int("top", 25, "Maximum duplicate groups to show (0 = all)")
+	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		return err
+	}
+	root := `C:\`
+	if fs.NArg() > 0 {
+		root = fs.Arg(0)
+	}
+	minBytes, err := parseByteSize(*minSizeArg)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	tree, err := scanTreeWithProgress(ctx, *backend, root, *workers, *jsonOut)
+	if err != nil {
+		return err
+	}
+	rep, err := fileops.FindDupes(ctx, tree, minBytes, *limit, 8)
+	if err != nil {
+		return err
+	}
+	rep.ElapsedMs = time.Since(start).Milliseconds()
+	if *jsonOut {
+		return report.WriteJSON(os.Stdout, rep)
+	}
+	report.WriteDupesText(os.Stdout, rep)
+	return nil
+}
+
+func cmdTransfer(ctx context.Context, args []string, move bool) error {
+	name := "cp"
+	if move {
+		name = "mv"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	workers := fs.Int("workers", 0, "Parallel workers for small/medium files (0 = auto)")
+	conflict := fs.String("conflict", "skip", "Conflict policy: skip, overwrite, or rename")
+	verify := fs.Bool("verify", false, "Verify copied files with SHA-256")
+	noTime := fs.Bool("no-preserve-time", false, "Do not preserve source modification timestamps")
+	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return fmt.Errorf("usage: cleanwin %s [flags] <src> <dst>", name)
+	}
+	src := fs.Arg(0)
+	dst := fs.Arg(1)
+
+	var prog func(fileops.TransferProgress)
+	if !*jsonOut {
+		prog = func(p fileops.TransferProgress) {
+			fmt.Fprintf(os.Stderr, "\rTransferring... %d/%d files | %s/%s | %s/s | ETA %s   ",
+				p.FilesDone, p.TotalFiles,
+				report.FormatBytes(p.BytesDone), report.FormatBytes(p.TotalBytes),
+				report.FormatBytes(uint64(p.BytesPerSec)), report.FormatDuration(p.ETA))
+		}
+	}
+
+	rep, err := fileops.Transfer(ctx, src, dst, fileops.TransferOptions{
+		Move:         move,
+		Workers:      *workers,
+		Conflict:     fileops.ConflictMode(strings.ToLower(*conflict)),
+		Verify:       *verify,
+		PreserveTime: !*noTime,
+		Progress:     prog,
+	})
+	if !*jsonOut && rep.Mode != "move-instant" {
+		fmt.Fprintln(os.Stderr)
+	}
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return report.WriteJSON(os.Stdout, rep)
+	}
+	report.WriteTransferText(os.Stdout, rep)
 	return nil
 }
