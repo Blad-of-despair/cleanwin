@@ -82,6 +82,7 @@ const (
 
 // TransferOptions configures a parallel copy or move operation.
 type TransferOptions struct {
+	Engine       string // "win32" (default) or "robocopy"
 	Move         bool
 	Workers      int
 	Conflict     ConflictMode
@@ -161,6 +162,10 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 	if opts.Conflict == "" {
 		opts.Conflict = ConflictSkip
 	}
+	engine, err := NormalizeEngine(opts.Engine)
+	if err != nil {
+		return TransferReport{}, err
+	}
 	workers := opts.Workers
 	if workers <= 0 {
 		workers = runtime.GOMAXPROCS(0) * 2
@@ -175,6 +180,16 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 	// Check if destination already exists; if brand-new, skip per-file Lstat conflict checks.
 	_, dstStatErr := os.Lstat(absDst)
 	dstFresh := os.IsNotExist(dstStatErr)
+
+	// Optional native robocopy /MT delegation (keeps instant MoveFileExW for same-volume moves).
+	if engine == "robocopy" {
+		sameVolMove := opts.Move && strings.EqualFold(filepath.VolumeName(absSrc), filepath.VolumeName(absDst)) && !opts.Verify && dstFresh
+		if !sameVolMove {
+			if rep, handled, rErr := transferRobocopy(ctx, absSrc, absDst, srcInfo, workers, opts, start); handled {
+				return rep, rErr
+			}
+		}
+	}
 
 	mode := "copy"
 	if opts.Move {

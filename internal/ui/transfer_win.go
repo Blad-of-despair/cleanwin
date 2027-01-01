@@ -105,6 +105,7 @@ const (
 	idStatusLabel   = 111
 	idStartBtn      = 112
 	idCancelBtn     = 113
+	idEngineCombo   = 114
 )
 
 var (
@@ -236,6 +237,7 @@ type transferApp struct {
 	modeCombo     uintptr
 	conflictCombo uintptr
 	workersCombo  uintptr
+	engineCombo   uintptr
 	verifyCheck   uintptr
 	progressBar   uintptr
 	statusLabel   uintptr
@@ -396,29 +398,35 @@ func (a *transferApp) createControls(hInst uintptr) {
 	a.dstBrowseDir = a.ctrl(hInst, 0, "BUTTON", "Folder...", bsPushButton|wsTabStop, 455, 154, 160, 28, idDstBrowseDir, a.fontNormal)
 
 	// Options row
-	a.ctrl(hInst, 0, "STATIC", "Mode", ssLeft, 22, 198, 90, 18, 0, a.fontBold)
-	a.modeCombo = a.ctrl(hInst, 0, "COMBOBOX", "", cbsDropDownList|wsTabStop|wsVScroll, 22, 218, 120, 120, idModeCombo, a.fontNormal)
+	a.ctrl(hInst, 0, "STATIC", "Mode", ssLeft, 22, 198, 70, 18, 0, a.fontBold)
+	a.modeCombo = a.ctrl(hInst, 0, "COMBOBOX", "", cbsDropDownList|wsTabStop|wsVScroll, 22, 218, 86, 120, idModeCombo, a.fontNormal)
 	addComboItem(a.modeCombo, "Copy")
 	addComboItem(a.modeCombo, "Move")
 	setComboSel(a.modeCombo, 0)
 
-	a.ctrl(hInst, 0, "STATIC", "If file exists", ssLeft, 158, 198, 120, 18, 0, a.fontBold)
-	a.conflictCombo = a.ctrl(hInst, 0, "COMBOBOX", "", cbsDropDownList|wsTabStop|wsVScroll, 158, 218, 150, 140, idConflictCombo, a.fontNormal)
+	a.ctrl(hInst, 0, "STATIC", "Engine", ssLeft, 118, 198, 120, 18, 0, a.fontBold)
+	a.engineCombo = a.ctrl(hInst, 0, "COMBOBOX", "", cbsDropDownList|wsTabStop|wsVScroll, 118, 218, 126, 120, idEngineCombo, a.fontNormal)
+	addComboItem(a.engineCombo, "Win32 Parallel")
+	addComboItem(a.engineCombo, "Robocopy MT")
+	setComboSel(a.engineCombo, 0)
+
+	a.ctrl(hInst, 0, "STATIC", "If file exists", ssLeft, 254, 198, 120, 18, 0, a.fontBold)
+	a.conflictCombo = a.ctrl(hInst, 0, "COMBOBOX", "", cbsDropDownList|wsTabStop|wsVScroll, 254, 218, 128, 140, idConflictCombo, a.fontNormal)
 	addComboItem(a.conflictCombo, "Skip existing")
 	addComboItem(a.conflictCombo, "Overwrite")
 	addComboItem(a.conflictCombo, "Auto-rename")
 	setComboSel(a.conflictCombo, 0)
 
-	a.ctrl(hInst, 0, "STATIC", "Workers", ssLeft, 324, 198, 90, 18, 0, a.fontBold)
-	a.workersCombo = a.ctrl(hInst, 0, "COMBOBOX", "", cbsDropDownList|wsTabStop|wsVScroll, 324, 218, 120, 160, idWorkersCombo, a.fontNormal)
+	a.ctrl(hInst, 0, "STATIC", "Workers", ssLeft, 392, 198, 90, 18, 0, a.fontBold)
+	a.workersCombo = a.ctrl(hInst, 0, "COMBOBOX", "", cbsDropDownList|wsTabStop|wsVScroll, 392, 218, 102, 160, idWorkersCombo, a.fontNormal)
 	addComboItem(a.workersCombo, "Auto (8-16)")
-	addComboItem(a.workersCombo, "4 workers")
-	addComboItem(a.workersCombo, "8 workers")
-	addComboItem(a.workersCombo, "16 workers")
-	addComboItem(a.workersCombo, "32 workers")
+	addComboItem(a.workersCombo, "4")
+	addComboItem(a.workersCombo, "8")
+	addComboItem(a.workersCombo, "16")
+	addComboItem(a.workersCombo, "32")
 	setComboSel(a.workersCombo, 0)
 
-	a.verifyCheck = a.ctrl(hInst, 0, "BUTTON", "Verify SHA-256", bsAutoCheckBox|wsTabStop, 466, 220, 150, 24, idVerifyCheck, a.fontNormal)
+	a.verifyCheck = a.ctrl(hInst, 0, "BUTTON", "Verify SHA-256", bsAutoCheckBox|wsTabStop, 504, 220, 120, 24, idVerifyCheck, a.fontNormal)
 
 	// Progress & status
 	a.progressBar = a.ctrl(hInst, 0, "msctls_progress32", "", pbsSmooth, 22, 260, 593, 20, idProgressBar, 0)
@@ -578,6 +586,10 @@ func (a *transferApp) startTransfer() {
 	}
 
 	move := getComboSel(a.modeCombo) == 1
+	engine := "win32"
+	if getComboSel(a.engineCombo) == 1 {
+		engine = "robocopy"
+	}
 	conflict := fileops.ConflictSkip
 	switch getComboSel(a.conflictCombo) {
 	case 1:
@@ -606,10 +618,15 @@ func (a *transferApp) startTransfer() {
 
 	a.setBusy(true)
 	_, _, _ = procSendMessageW.Call(a.progressBar, pbmSetPos, 0, 0)
-	setText(a.statusLabel, "Scanning source and starting transfer...")
+	if engine == "robocopy" && !verify && conflict != fileops.ConflictRename {
+		setText(a.statusLabel, "Running native Windows robocopy /MT engine...")
+	} else {
+		setText(a.statusLabel, "Scanning source and starting transfer...")
+	}
 
 	go func() {
 		rep, err := fileops.Transfer(ctx, src, dst, fileops.TransferOptions{
+			Engine:       engine,
 			Move:         move,
 			Workers:      workers,
 			Conflict:     conflict,
@@ -647,6 +664,7 @@ func (a *transferApp) setBusy(busy bool) {
 	enableCtrl(a.srcBrowseFile, !busy)
 	enableCtrl(a.dstBrowseDir, !busy)
 	enableCtrl(a.modeCombo, !busy)
+	enableCtrl(a.engineCombo, !busy)
 	enableCtrl(a.conflictCombo, !busy)
 	enableCtrl(a.workersCombo, !busy)
 	enableCtrl(a.verifyCheck, !busy)

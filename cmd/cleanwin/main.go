@@ -556,6 +556,7 @@ func cmdTransfer(ctx context.Context, args []string, move bool) error {
 		name = "mv"
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	engine := fs.String("engine", "win32", "Transfer engine: win32 (live progress, verify) or robocopy (Windows native /MT)")
 	workers := fs.Int("workers", 0, "Parallel workers for small/medium files (0 = auto)")
 	conflict := fs.String("conflict", "skip", "Conflict policy: skip, overwrite, or rename")
 	verify := fs.Bool("verify", false, "Verify copied files with SHA-256")
@@ -581,6 +582,7 @@ func cmdTransfer(ctx context.Context, args []string, move bool) error {
 	}
 
 	rep, err := fileops.Transfer(ctx, src, dst, fileops.TransferOptions{
+		Engine:       *engine,
 		Move:         move,
 		Workers:      *workers,
 		Conflict:     fileops.ConflictMode(strings.ToLower(*conflict)),

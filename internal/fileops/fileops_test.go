@@ -151,3 +151,36 @@ func TestTransferCopyVerifyAndConflicts(t *testing.T) {
 		t.Fatalf("moved file missing: %v", err)
 	}
 }
+
+func TestRobocopyExitCodesAndBackend(t *testing.T) {
+	for _, okCode := range []int{0, 1, 2, 3, 7} {
+		if !isRobocopySuccess(okCode) {
+			t.Fatalf("expected robocopy code %d to be treated as success", okCode)
+		}
+	}
+	for _, badCode := range []int{-1, 8, 9, 16} {
+		if isRobocopySuccess(badCode) {
+			t.Fatalf("expected robocopy code %d to be treated as failure", badCode)
+		}
+	}
+
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "robo-out")
+	if err := os.WriteFile(filepath.Join(src, "sample.txt"), []byte("robocopy backend test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Transfer(context.Background(), src, dst, TransferOptions{
+		Engine:   "robocopy",
+		Workers:  4,
+		Conflict: ConflictSkip,
+	})
+	if err != nil {
+		t.Fatalf("robocopy transfer failed: %v", err)
+	}
+	if rep.Mode != "robocopy-copy" || rep.FilesCopied != 1 {
+		t.Fatalf("unexpected robocopy report: %+v", rep)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "sample.txt")); err != nil {
+		t.Fatalf("copied file missing: %v", err)
+	}
+}
