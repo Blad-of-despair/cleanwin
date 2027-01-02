@@ -28,6 +28,12 @@
 
 <hr />
 
+<p align="center">
+  <img src="assets/screenshots/01-this-pc.png" alt="CleanWin Explorer — This PC home view showing drives, disconnected network share, portable locations, and storage health" width="900" />
+  <br />
+  <sub><em>This PC in CleanWin Explorer — instant drive status, search index counts, portable/network locations, and one-click storage health.</em></sub>
+</p>
+
 > [!IMPORTANT]
 > **Nothing gets deleted by accident.** Automatic cleanup always runs in **dry-run preview mode** first, and deletes go to your Recycle Bin with an audit log.
 
@@ -64,6 +70,12 @@ CleanWin ships as three lightweight, single-file Windows executables — no Elec
 All numbers below were measured on the same Windows laptop (`C:` and `D:` are partitions on one NVMe SSD).
 
 ### Faster File Transfers
+
+<p align="center">
+  <img src="assets/screenshots/05-fast-transfer.png" alt="CleanWin Fast Transfer copying 193 files (2.11 GB) at 1.11 GB/s in 1.90s" width="600" />
+  <br />
+  <sub><em>Standalone <code>cleanwin-transfer.exe</code> (2.49 MB): 193 files (2.11 GB) copied at <strong>1.11 GB/s in 1.90s</strong>.</em></sub>
+</p>
 
 | Real-world task | Windows Explorer / v1 | CleanWin | Speedup |
 |:---|---:|---:|:---|
@@ -128,6 +140,12 @@ Not every drive likes the same number of parallel writers. CleanWin checks your 
 ## Disk Cleanup vs Windows
 
 Windows Settings mostly looks at basic OS temp folders and misses developer caches, leftover staging folders, crash dumps, and giant local AI/browser models. On the same `C:\` drive, CleanWin categorized **~35.0 GB** by safety level (after a 10.63 GB Claude Desktop VM bundle had already been removed).
+
+<p align="center">
+  <img src="assets/screenshots/06-cleanup-tiers.png" alt="CleanWin Clean Up view scanned in 0.89s showing Tier 0 safe, Tier 1 cache (17.3 GB), and Tier 2 review (12.7 GB)" width="880" />
+  <br />
+  <sub><em>Scanned in <strong>0.89s</strong> — clear Safe / Cache / Review tiers with Recycle Bin option before deleting a single byte.</em></sub>
+</p>
 
 <div align="center">
 
@@ -197,6 +215,12 @@ Windows Settings mostly looks at basic OS temp folders and misses developer cach
 
 Windows Settings trusts a single registry estimate (`EstimatedSize`) that is frequently outdated, missing, or completely blind to `AppData`. CleanWin scans the real files on disk and matches them to each installed app.
 
+<p align="center">
+  <img src="assets/screenshots/07-apps-audit.png" alt="CleanWin Installed Apps audit in Light mode showing 19.6 GB reported by Windows vs 81.3 GB actual across 180 apps" width="880" />
+  <br />
+  <sub><em>Light theme — <strong>180 apps audited</strong> (including Store/MSIX): 19.6 GB reported by Windows vs <strong>81.3 GB actual</strong>.</em></sub>
+</p>
+
 <div align="center">
 
 | Apps audited | Windows reported | CleanWin measured | Gap |
@@ -244,6 +268,27 @@ Windows Settings trusts a single registry estimate (`EstimatedSize`) that is fre
 ## Desktop Explorer
 
 `cleanwin-explorer.exe` brings everything into one clean, responsive desktop app:
+
+<p align="center">
+  <img src="assets/screenshots/02-folder-search.png" alt="Folder-scoped search inside D:\download returning results in 121.0 ms with This folder badge and Search all of D:\ link" width="880" />
+  <br />
+  <sub><em>Folder-scoped search: searching inside <code>D:\download</code> shows the <strong>This folder</strong> badge, <code>Refresh folder</code>, and one-click <code>Search all of D:\</code>.</em></sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/04-grid-view.png" alt="Large icons grid view in CleanWin Explorer with zoom slider" width="100%" />
+      <br />
+      <sub><em>Large icons view with zoom slider</em></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/03-details-view.jpg" alt="Virtualized details view in CleanWin Explorer" width="100%" />
+      <br />
+      <sub><em>Virtualized Details view</em></sub>
+    </td>
+  </tr>
+</table>
 
 - **Smooth, non-blocking startup:** Cached background drive monitor (instant USB plug/unplug detection via lightweight bitmask polling, zero background PowerShell churn), shimmer placeholder cards while loading, and no artificial delays.
 - **Smart & folder-scoped search:** Automatically indexes personal folders on `C:\` and fixed data drives like `D:\` (skipping USB/network drives and dev noise). Open `D:\Photos` or `C:\Program Files`, and the search bar switches to **`Search Photos`** / **`Search Program Files`** — indexing **only that folder**, with a live check of the open folder and a one-click **Search all of `D:\`** option. Includes a **Cancel** control and crash-safe empty states.
