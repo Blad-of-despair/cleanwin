@@ -68,7 +68,8 @@ type DriveInfo struct {
 // DesktopSearchResult extends SearchResult with index scope and smart refresh metadata.
 type DesktopSearchResult struct {
 	fileops.SearchResult
-	IndexScope     string `json:"index_scope"` // "full", "smart", "personal", "full+smart", "full+personal", "live", "none"
+	ScopeDir       string `json:"scope_dir,omitempty"`
+	IndexScope     string `json:"index_scope"` // "folder", "full", "smart", "personal", "full+smart", "full+personal", "live", "none"
 	HasFullIndex   bool   `json:"has_full_index"`
 	IsOSDrive      bool   `json:"is_os_drive"`
 	LiveMatches    int    `json:"live_matches,omitempty"`
@@ -830,12 +831,25 @@ func (a *App) SearchDrive(query, root, ext, kind, liveDir string, limit int) (De
 		absRoot += `\`
 	}
 
+	// If liveDir is a specific subfolder (e.g. D:\Photos or C:\Program Files),
+	// strictly scope BOTH results and indexing to that folder only.
+	scopeDir := ""
+	if strings.TrimSpace(liveDir) != "" {
+		cleanLive := filepath.Clean(liveDir)
+		if !isDriveRootPath(cleanLive) && strings.EqualFold(filepath.VolumeName(cleanLive), filepath.VolumeName(absRoot)) {
+			scopeDir = cleanLive
+		}
+	}
+
 	seen := make(map[string]bool)
 	merged := make([]fileops.SearchHit, 0)
 	total := 0
 	liveCount := 0
 
 	addHit := func(h fileops.SearchHit, isLive bool) {
+		if scopeDir != "" && !isUnderDir(h.Path, scopeDir) {
+			return
+		}
 		k := strings.ToLower(h.Path)
 		if seen[k] {
 			return
@@ -855,7 +869,19 @@ func (a *App) SearchDrive(query, root, ext, kind, liveDir string, limit int) (De
 		}
 	}
 
-	// 2. Full index (if previously built on disk or loaded in RAM).
+	// 2. Folder-only index when scoped to a subfolder (covers C:\Program Files, D:\Photos, etc. without scanning the whole drive).
+	var fIdx *smartIndex
+	if scopeDir != "" {
+		fIdx = a.getFolderIndex(scopeDir)
+		if fIdx != nil {
+			fHits, _ := searchSmartEntries(fIdx, query, ext, kind, scopeDir)
+			for _, h := range fHits {
+				addHit(h, false)
+			}
+		}
+	}
+
+	// 3. Full drive index (if previously built on disk or loaded in RAM), filtered to scopeDir when set.
 	hasFull := false
 	if tree, tErr := a.getOrLoadTree(absRoot, false); tErr == nil {
 		hasFull = true
@@ -864,16 +890,17 @@ func (a *App) SearchDrive(query, root, ext, kind, liveDir string, limit int) (De
 			Extension:  ext,
 			TypeFilter: kind,
 			Limit:      limit,
+			ScopeDir:   scopeDir,
 		})
 		for _, h := range fullRes.Hits {
 			addHit(h, false)
 		}
 	}
 
-	// 3. Lightweight startup smart index (personal folders on C:, data drives like D:).
+	// 4. Lightweight startup smart index (personal folders on C:, data drives like D:), filtered to scopeDir when set.
 	sIdx := a.getSmartIndex(absRoot)
 	if sIdx != nil {
-		sHits, _ := searchSmartEntries(sIdx, query, ext, kind)
+		sHits, _ := searchSmartEntries(sIdx, query, ext, kind, scopeDir)
 		for _, h := range sHits {
 			addHit(h, false)
 		}
@@ -891,6 +918,10 @@ func (a *App) SearchDrive(query, root, ext, kind, liveDir string, limit int) (De
 
 	scope := "none"
 	switch {
+	case scopeDir != "" && fIdx != nil:
+		scope = "folder"
+	case scopeDir != "" && (hasFull || sIdx != nil):
+		scope = "folder"
 	case hasFull && sIdx != nil:
 		scope = "full+" + sIdx.scope
 	case hasFull:
@@ -902,7 +933,12 @@ func (a *App) SearchDrive(query, root, ext, kind, liveDir string, limit int) (De
 	}
 
 	canAuto := false
-	if total == 0 {
+	if scopeDir != "" {
+		// In a specific folder, auto-index ONLY that folder when it hasn't been folder-indexed yet (or on 0 matches & stale).
+		if fIdx == nil || total == 0 {
+			canAuto = a.canAutoRefreshFolder(scopeDir)
+		}
+	} else if total == 0 {
 		canAuto, _ = a.canAutoRefreshSmart(absRoot)
 	}
 
@@ -914,6 +950,7 @@ func (a *App) SearchDrive(query, root, ext, kind, liveDir string, limit int) (De
 			SearchMs:     float64(time.Since(start).Microseconds()) / 1000.0,
 			Hits:         merged,
 		},
+		ScopeDir:       scopeDir,
 		IndexScope:     scope,
 		HasFullIndex:   hasFull,
 		IsOSDrive:      isOSDriveRoot(absRoot),

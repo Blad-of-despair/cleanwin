@@ -18,11 +18,15 @@ func TestSearchSmartEntriesAndLiveDir(t *testing.T) {
 		},
 	}
 
-	hits, total := searchSmartEntries(idx, "report 2027", ".pdf", "file")
+	hits, total := searchSmartEntries(idx, "report 2027", ".pdf", "file", "")
 	if total != 1 || len(hits) != 1 || hits[0].Name != "report-2027.pdf" {
 		t.Fatalf("unexpected smart search hits: total=%d hits=%+v", total, hits)
 	}
-	miss, missTotal := searchSmartEntries(idx, "nonexistent", "", "")
+	scoped, scopedTotal := searchSmartEntries(idx, "report", ".pdf", "file", `C:\Users\me\Downloads`)
+	if scopedTotal != 0 || len(scoped) != 0 {
+		t.Fatalf("expected 0 scoped hits outside Downloads, got total=%d hits=%+v", scopedTotal, scoped)
+	}
+	miss, missTotal := searchSmartEntries(idx, "nonexistent", "", "", "")
 	if missTotal != 0 || len(miss) != 0 {
 		t.Fatalf("expected 0 hits, got total=%d hits=%+v", missTotal, miss)
 	}

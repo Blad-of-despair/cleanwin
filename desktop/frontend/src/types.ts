@@ -55,6 +55,7 @@ export interface SearchResult {
   total_matches: number;
   search_ms: number;
   hits: SearchHit[];
+  scope_dir?: string;
   index_scope?: string;
   has_full_index?: boolean;
   is_os_drive?: boolean;
@@ -263,7 +264,8 @@ export interface TabState {
   path: string;
   searchQuery: string;
   searchRoot: string;
-  history: { view: ViewKind; path: string; searchQuery?: string; searchRoot?: string }[];
+  searchScopeDir?: string;
+  history: { view: ViewKind; path: string; searchQuery?: string; searchRoot?: string; searchScopeDir?: string }[];
   historyIdx: number;
 }
 

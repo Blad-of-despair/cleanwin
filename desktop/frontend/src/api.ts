@@ -46,6 +46,7 @@ interface WailsAppBridge {
   DeleteItems(paths: string[], permanent: boolean): Promise<{ deleted?: string[]; errors?: Record<string, string> }>;
   BuildIndex(root: string): Promise<string>;
   RefreshSmartIndex(root: string): Promise<string>;
+  RefreshFolderIndex(dir: string): Promise<string>;
   CancelIndexing(): Promise<void>;
   SearchDrive(query: string, root: string, ext: string, kind: string, liveDir: string, limit: number): Promise<SearchResult>;
   StartTransfer(req: TransferReq): Promise<string[]>;
@@ -109,6 +110,7 @@ export const api = {
   deleteItems: (paths: string[], permanent = false) => getApp().DeleteItems(paths, permanent),
   buildIndex: (root: string) => getApp().BuildIndex(root),
   refreshSmartIndex: (root: string) => getApp().RefreshSmartIndex(root),
+  refreshFolderIndex: (dir: string) => getApp().RefreshFolderIndex(dir),
   cancelIndexing: () => getApp().CancelIndexing(),
   searchDrive: (query: string, root: string, ext = '', kind = '', liveDir = '', limit = 300) =>
     getApp().SearchDrive(query, root, ext, kind, liveDir, limit),

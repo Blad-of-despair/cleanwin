@@ -181,6 +181,7 @@ export const App: React.FC = () => {
     ms: number;
     error: string;
     scope: string;
+    scopeDir: string;
     hasFull: boolean;
     isOS: boolean;
     autoRefreshing: boolean;
@@ -189,6 +190,7 @@ export const App: React.FC = () => {
     ms: 0,
     error: '',
     scope: 'none',
+    scopeDir: '',
     hasFull: false,
     isOS: false,
     autoRefreshing: false,
@@ -399,7 +401,9 @@ export const App: React.FC = () => {
       }),
       onEvent<{ root: string; files: number; scope?: string }>('index:progress', (ev) => {
         const kind =
-          ev.scope === 'personal'
+          ev.scope === 'folder'
+            ? 'folder'
+            : ev.scope === 'personal'
             ? 'personal folders'
             : ev.scope === 'smart'
             ? 'smart index'
@@ -414,16 +418,23 @@ export const App: React.FC = () => {
         }
         setSearchMeta((prev) => (prev.autoRefreshing ? { ...prev, autoRefreshing: false } : prev));
         void refreshDrives(false);
-        // Calm auto-re-run: ONLY re-run if still on the exact search tab for this drive.
+        // Calm auto-re-run: ONLY re-run if still on the exact search tab for this drive or folder.
         const cur = activeTabRef.current;
+        const evLower = (ev.root || '').toLowerCase().replace(/\\+$/, '');
+        const scopeLower = (cur.searchScopeDir || '').toLowerCase().replace(/\\+$/, '');
+        const rootLower = (cur.searchRoot || '').toLowerCase().replace(/\\+$/, '');
+        const matchesTab =
+          ev.scope === 'folder'
+            ? Boolean(scopeLower) && evLower === scopeLower
+            : evLower === rootLower;
         if (
           !ev.cancelled &&
           !ev.error &&
           cur.view === 'search' &&
           cur.searchQuery &&
-          cur.searchRoot.toLowerCase() === ev.root.toLowerCase()
+          matchesTab
         ) {
-          void executeSearchRef.current?.(cur.searchQuery, cur.searchRoot, '', true);
+          void executeSearchRef.current?.(cur.searchQuery, cur.searchRoot, cur.searchScopeDir || '', true);
         }
       }),
     ];
@@ -463,11 +474,11 @@ export const App: React.FC = () => {
   }, [activeTab.id, activeTab.view, activeTab.path, activeTab.searchQuery, loadFolder, loadShellFolder]);
 
   const navigate = useCallback(
-    (view: ViewKind, path = '', searchQuery = '', searchRoot = '') => {
+    (view: ViewKind, path = '', searchQuery = '', searchRoot = '', searchScopeDir = '') => {
       setTabs((prev) =>
         prev.map((t) => {
           if (t.id !== activeTab.id) return t;
-          const entry = { view, path, searchQuery, searchRoot };
+          const entry = { view, path, searchQuery, searchRoot, searchScopeDir };
           const nextHist = [...t.history.slice(0, t.historyIdx + 1), entry];
           return {
             ...t,
@@ -475,6 +486,7 @@ export const App: React.FC = () => {
             path,
             searchQuery,
             searchRoot: searchRoot || (view === 'folder' && path ? driveRootOf(path) : t.searchRoot),
+            searchScopeDir: view === 'search' ? searchScopeDir : '',
             history: nextHist,
             historyIdx: nextHist.length - 1,
           };
@@ -496,6 +508,7 @@ export const App: React.FC = () => {
           path: e.path,
           searchQuery: e.searchQuery ?? '',
           searchRoot: e.searchRoot ?? t.searchRoot,
+          searchScopeDir: e.searchScopeDir ?? '',
           historyIdx: ni,
         };
       })
@@ -514,6 +527,7 @@ export const App: React.FC = () => {
           path: e.path,
           searchQuery: e.searchQuery ?? '',
           searchRoot: e.searchRoot ?? t.searchRoot,
+          searchScopeDir: e.searchScopeDir ?? '',
           historyIdx: ni,
         };
       })
@@ -532,18 +546,33 @@ export const App: React.FC = () => {
   };
 
   const triggerIndexRefresh = useCallback(
-    async (root: string, full: boolean) => {
+    async (target: string, modeOrFull: boolean | 'folder' | 'smart' | 'full') => {
+      const mode = modeOrFull === true ? 'full' : modeOrFull === false ? 'smart' : modeOrFull;
       try {
-        setIndexingMsg(full ? `Refreshing full index for ${root}...` : `Refreshing index for ${root}...`);
-        const status = full ? await api.buildIndex(root) : await api.refreshSmartIndex(root);
+        setIndexingMsg(
+          mode === 'folder'
+            ? `Indexing folder ${target}...`
+            : mode === 'full'
+            ? `Refreshing full index for ${target}...`
+            : `Refreshing index for ${target}...`
+        );
+        const status =
+          mode === 'folder'
+            ? await api.refreshFolderIndex(target)
+            : mode === 'full'
+            ? await api.buildIndex(target)
+            : await api.refreshSmartIndex(target);
         if (status === 'already_running') {
-          showSnack(`Indexing is already running for ${root}.`);
+          showSnack(`Indexing is already running for ${target}.`);
+        } else if (status === 'admin_required') {
+          setIndexingMsg('');
+          showSnack(`Administrator permission required to index ${target}.`);
         } else if (status === 'skipped') {
           setIndexingMsg('');
-          showSnack(`Skipped auto-index for ${root} (drive is removable, network, or busy copying).`);
+          showSnack(`Skipped indexing for ${target} (network drive or transfer in progress).`);
         } else if (status === 'error') {
           setIndexingMsg('');
-          showSnack(`Could not start indexing for ${root}.`);
+          showSnack(`Could not start indexing for ${target}.`);
         }
       } catch (e) {
         setIndexingMsg('');
@@ -563,19 +592,25 @@ export const App: React.FC = () => {
       const hits = Array.isArray(res?.hits) ? res.hits : [];
       const total = typeof res?.total_matches === 'number' ? res.total_matches : 0;
       const ms = typeof res?.search_ms === 'number' ? res.search_ms : 0;
-      const shouldAuto = !fromAuto && total === 0 && Boolean(res?.can_auto_refresh);
+      const scopeDir = res?.scope_dir ?? '';
+      const shouldAuto = !fromAuto && Boolean(res?.can_auto_refresh) && (Boolean(scopeDir) || total === 0);
       setSearchHits(hits);
       setSearchMeta({
         total,
         ms,
         error: '',
         scope: res?.index_scope ?? 'none',
+        scopeDir,
         hasFull: Boolean(res?.has_full_index),
         isOS: Boolean(res?.is_os_drive),
         autoRefreshing: shouldAuto,
       });
       if (shouldAuto) {
-        void api.refreshSmartIndex(root);
+        if (scopeDir) {
+          void api.refreshFolderIndex(scopeDir);
+        } else {
+          void api.refreshSmartIndex(root);
+        }
       }
     } catch (e) {
       setSearchHits([]);
@@ -584,6 +619,7 @@ export const App: React.FC = () => {
         ms: 0,
         error: String(e),
         scope: 'none',
+        scopeDir: '',
         hasFull: false,
         isOS: false,
         autoRefreshing: false,
@@ -598,11 +634,22 @@ export const App: React.FC = () => {
   const runSearch = async (query: string) => {
     const q = query.trim();
     if (!q) return;
-    const liveDir = activeTab.view === 'folder' ? activeTab.path : '';
-    const root = activeTab.view === 'folder' ? driveRootOf(activeTab.path) : activeTab.searchRoot || 'C:\\';
+    const rawFolder =
+      activeTab.view === 'folder'
+        ? activeTab.path
+        : activeTab.view === 'search'
+        ? activeTab.searchScopeDir || ''
+        : '';
+    const isSubfolder =
+      rawFolder.length > 3 || (rawFolder.length > 0 && !rawFolder.endsWith('\\'));
+    const scopeDir = isSubfolder ? rawFolder : '';
+    const root =
+      activeTab.view === 'folder'
+        ? driveRootOf(activeTab.path)
+        : activeTab.searchRoot || 'C:\\';
     setSearchHits([]);
-    navigate('search', root, q, root);
-    await executeSearch(q, root, liveDir, false);
+    navigate('search', root, q, root, scopeDir);
+    await executeSearch(q, root, scopeDir, false);
   };
 
   const addTab = () => {
@@ -959,7 +1006,18 @@ export const App: React.FC = () => {
     },
   });
 
-  const searchScope = activeTab.view === 'folder' ? driveRootOf(activeTab.path) : activeTab.searchRoot || 'C:\\';
+  const activeSearchScopeDir =
+    activeTab.view === 'folder'
+      ? activeTab.path.length > 3 || !activeTab.path.endsWith('\\')
+        ? activeTab.path
+        : ''
+      : activeTab.view === 'search'
+      ? activeTab.searchScopeDir || ''
+      : '';
+  const searchScope =
+    activeSearchScopeDir ||
+    (activeTab.view === 'folder' ? driveRootOf(activeTab.path) : activeTab.searchRoot || 'C:\\');
+  const searchScopeLabel = activeSearchScopeDir ? baseNameOf(activeSearchScopeDir) || activeSearchScopeDir : searchScope;
   const crumbs = activeTab.view === 'folder' ? splitBreadcrumbs(activeTab.path) : [];
   const selectedSize = dirItems
     .filter((i) => selected.has(i.path) && !i.is_dir)
@@ -1215,7 +1273,8 @@ export const App: React.FC = () => {
           <input
             ref={searchInputRef}
             className="search-input"
-            placeholder={`Search ${searchScope}`}
+            placeholder={`Search ${searchScopeLabel}`}
+            title={`Search in ${searchScope}`}
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}
           />
@@ -1628,10 +1687,15 @@ export const App: React.FC = () => {
                       ? `Searching "${activeTab.searchQuery}"...`
                       : `${searchMeta.total.toLocaleString()} matches for `}
                     {!searchLoading && <strong>{activeTab.searchQuery}</strong>}
-                    {!searchLoading && ` under ${activeTab.searchRoot} (${searchMeta.ms.toFixed(1)} ms)`}
+                    {!searchLoading &&
+                      (searchMeta.scopeDir
+                        ? ` in ${baseNameOf(searchMeta.scopeDir) || searchMeta.scopeDir} (${searchMeta.ms.toFixed(1)} ms)`
+                        : ` under ${activeTab.searchRoot} (${searchMeta.ms.toFixed(1)} ms)`)}
                     {!searchLoading && searchMeta.scope !== 'none' && (
-                      <span className="scope-pill">
-                        {searchMeta.scope === 'personal'
+                      <span className="scope-pill" title={searchMeta.scopeDir || activeTab.searchRoot}>
+                        {searchMeta.scope === 'folder'
+                          ? 'This folder'
+                          : searchMeta.scope === 'personal'
                           ? 'Personal folders'
                           : searchMeta.scope === 'smart'
                           ? 'Smart index'
@@ -1646,17 +1710,34 @@ export const App: React.FC = () => {
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                     <button
                       className="inline-link"
-                      onClick={() => void triggerIndexRefresh(activeTab.searchRoot, searchMeta.hasFull)}
+                      onClick={() =>
+                        void triggerIndexRefresh(
+                          searchMeta.scopeDir || activeTab.searchRoot,
+                          searchMeta.scopeDir ? 'folder' : searchMeta.hasFull ? 'full' : 'smart'
+                        )
+                      }
                     >
-                      Refresh index
+                      {searchMeta.scopeDir ? 'Refresh folder' : 'Refresh index'}
                     </button>
-                    {!searchMeta.hasFull && (
+                    {searchMeta.scopeDir ? (
                       <button
                         className="inline-link"
-                        onClick={() => void triggerIndexRefresh(activeTab.searchRoot, true)}
+                        onClick={() => {
+                          navigate('search', activeTab.searchRoot, activeTab.searchQuery, activeTab.searchRoot, '');
+                          void executeSearch(activeTab.searchQuery, activeTab.searchRoot, '', false);
+                        }}
                       >
-                        {searchMeta.isOS ? 'Search full C:\\' : 'Full index'}
+                        Search all of {activeTab.searchRoot}
                       </button>
+                    ) : (
+                      !searchMeta.hasFull && (
+                        <button
+                          className="inline-link"
+                          onClick={() => void triggerIndexRefresh(activeTab.searchRoot, 'full')}
+                        >
+                          {searchMeta.isOS ? 'Search full C:\\' : 'Full index'}
+                        </button>
+                      )
                     )}
                   </span>
                 </div>
@@ -1665,7 +1746,8 @@ export const App: React.FC = () => {
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                       <span className="index-spinner" aria-hidden="true" />
                       <span>
-                        {indexingMsg || `Not in saved index — refreshing ${activeTab.searchRoot} in the background...`}
+                        {indexingMsg ||
+                          `Indexing ${searchMeta.scopeDir || activeTab.searchRoot} in the background...`}
                       </span>
                     </span>
                     <button className="inline-link" onClick={() => void api.cancelIndexing()}>
@@ -1681,27 +1763,48 @@ export const App: React.FC = () => {
                   </div>
                 ) : searchHits.length === 0 ? (
                   <div className="empty-state">
-                    <h3>{searchMeta.autoRefreshing || indexingMsg ? 'Searching for new files...' : 'No matches found'}</h3>
+                    <h3>{searchMeta.autoRefreshing || indexingMsg ? 'Searching for files...' : 'No matches found'}</h3>
                     <p>
                       {searchMeta.autoRefreshing || indexingMsg
-                        ? `Checking ${activeTab.searchRoot} in the background — results will update automatically when done.`
-                        : `Nothing matched "${activeTab.searchQuery}" under ${activeTab.searchRoot}. If this file or folder is new, refresh the index.`}
+                        ? `Indexing ${searchMeta.scopeDir || activeTab.searchRoot} — results will update automatically when done.`
+                        : `Nothing matched "${activeTab.searchQuery}" in ${searchMeta.scopeDir || activeTab.searchRoot}.`}
                     </p>
                     <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
                       <button
                         className="cmd-btn primary"
                         disabled={Boolean(indexingMsg) || searchMeta.autoRefreshing}
-                        onClick={() => void triggerIndexRefresh(activeTab.searchRoot, searchMeta.hasFull)}
+                        onClick={() =>
+                          void triggerIndexRefresh(
+                            searchMeta.scopeDir || activeTab.searchRoot,
+                            searchMeta.scopeDir ? 'folder' : searchMeta.hasFull ? 'full' : 'smart'
+                          )
+                        }
                       >
-                        {indexingMsg || searchMeta.autoRefreshing ? 'Refreshing...' : 'Refresh index'}
+                        {indexingMsg || searchMeta.autoRefreshing
+                          ? 'Indexing...'
+                          : searchMeta.scopeDir
+                          ? 'Refresh folder'
+                          : 'Refresh index'}
                       </button>
-                      {!searchMeta.hasFull && (
+                      {searchMeta.scopeDir ? (
                         <button
                           className="cmd-btn outlined"
-                          onClick={() => void triggerIndexRefresh(activeTab.searchRoot, true)}
+                          onClick={() => {
+                            navigate('search', activeTab.searchRoot, activeTab.searchQuery, activeTab.searchRoot, '');
+                            void executeSearch(activeTab.searchQuery, activeTab.searchRoot, '', false);
+                          }}
                         >
-                          {searchMeta.isOS ? 'Build full C:\\ index' : 'Build full index'}
+                          Search all of {activeTab.searchRoot}
                         </button>
+                      ) : (
+                        !searchMeta.hasFull && (
+                          <button
+                            className="cmd-btn outlined"
+                            onClick={() => void triggerIndexRefresh(activeTab.searchRoot, 'full')}
+                          >
+                            {searchMeta.isOS ? 'Build full C:\\ index' : 'Build full index'}
+                          </button>
+                        )
                       )}
                     </div>
                   </div>

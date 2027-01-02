@@ -16,7 +16,8 @@ type SearchOptions struct {
 	MaxSize    uint64
 	TypeFilter string // "", "file", or "dir"
 	Limit      int
-	MatchPath  bool // Match against full path instead of filename only
+	MatchPath  bool   // Match against full path instead of filename only
+	ScopeDir   string // Optional folder prefix filter (e.g. D:\Photos)
 }
 
 // SearchHit represents one matching file or directory.
@@ -45,6 +46,14 @@ func Search(tree *scanner.Tree, opts SearchOptions) SearchResult {
 		extFilter = "." + extFilter
 	}
 	typeFilter := strings.ToLower(strings.TrimSpace(opts.TypeFilter))
+	scopePrefix := ""
+	if strings.TrimSpace(opts.ScopeDir) != "" {
+		sp := strings.ToLower(filepath.Clean(opts.ScopeDir))
+		if !strings.HasSuffix(sp, `\`) {
+			sp += `\`
+		}
+		scopePrefix = sp
+	}
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 50
@@ -97,9 +106,21 @@ func Search(tree *scanner.Tree, opts SearchOptions) SearchResult {
 			}
 		}
 
+		fullPath := ""
+		if scopePrefix != "" {
+			fullPath = tree.Path(uint32(i))
+			lp := strings.ToLower(fullPath)
+			if lp != strings.TrimSuffix(scopePrefix, `\`) && !strings.HasPrefix(lp, scopePrefix) {
+				continue
+			}
+		}
+
 		total++
+		if fullPath == "" {
+			fullPath = tree.Path(uint32(i))
+		}
 		hits = append(hits, SearchHit{
-			Path:      tree.Path(uint32(i)),
+			Path:      fullPath,
 			Name:      n.Name,
 			IsDir:     isDir,
 			Size:      sz,

@@ -13,6 +13,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 
+	"cleanwin/internal/cleaner"
 	"cleanwin/internal/fileops"
 	"cleanwin/internal/scanner"
 )
@@ -308,6 +309,208 @@ func (a *App) buildSmartIndexSync(parent context.Context, absRoot string, quietO
 	a.RefreshDrives(false)
 }
 
+func isUnderDir(candidate, dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return true
+	}
+	c := strings.ToLower(filepath.Clean(candidate))
+	d := strings.ToLower(filepath.Clean(dir))
+	if c == d {
+		return true
+	}
+	if !strings.HasSuffix(d, `\`) {
+		d += `\`
+	}
+	return strings.HasPrefix(c, d)
+}
+
+func isDriveRootPath(p string) bool {
+	clean := filepath.Clean(p)
+	return len(clean) <= 3 && strings.HasSuffix(clean, `\`)
+}
+
+func folderIndexKey(dir string) string {
+	clean := strings.ToLower(filepath.Clean(dir))
+	if len(clean) > 3 && strings.HasSuffix(clean, `\`) {
+		clean = strings.TrimRight(clean, `\`)
+	}
+	return "dir:" + clean
+}
+
+// RefreshFolderIndex indexes ONLY targetDir and its subfolders (never the whole drive).
+func (a *App) RefreshFolderIndex(dir string) string {
+	cleanDir := filepath.Clean(dir)
+	if isDriveRootPath(cleanDir) {
+		return a.RefreshSmartIndex(cleanDir)
+	}
+	if blocked, _ := cleaner.IsAdminOnlyPath(cleanDir); blocked && !a.isElevated() {
+		return "admin_required"
+	}
+	if !isFixedDriveRoot(cleanDir) && !isRemovableOKForExplicit(cleanDir) {
+		return "skipped"
+	}
+	if a.isVolumeBusy(cleanDir) {
+		return "skipped"
+	}
+	key := folderIndexKey(cleanDir)
+	a.mu.Lock()
+	if a.indexing[key] {
+		a.mu.Unlock()
+		return "already_running"
+	}
+	a.mu.Unlock()
+
+	go a.buildFolderIndexSync(a.bgCtx, cleanDir)
+	return "started"
+}
+
+func isRemovableOKForExplicit(path string) bool {
+	vol := filepath.VolumeName(filepath.Clean(path))
+	if vol == "" {
+		return false
+	}
+	ptr, err := windows.UTF16PtrFromString(vol + `\`)
+	if err != nil {
+		return false
+	}
+	dt := windows.GetDriveType(ptr)
+	return dt == windows.DRIVE_FIXED || dt == windows.DRIVE_REMOVABLE
+}
+
+func (a *App) buildFolderIndexSync(parent context.Context, targetDir string) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	cleanDir := filepath.Clean(targetDir)
+	key := folderIndexKey(cleanDir)
+
+	a.mu.Lock()
+	if a.indexing[key] {
+		a.mu.Unlock()
+		return
+	}
+	a.indexing[key] = true
+	a.smartLastAttempt[key] = time.Now()
+	a.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(parent)
+	a.setIndexCancel(cancel)
+	defer func() {
+		cancel()
+		a.clearIndexCancel()
+		a.mu.Lock()
+		delete(a.indexing, key)
+		a.mu.Unlock()
+	}()
+
+	entries := make([]smartEntry, 0, 512)
+	queue := []string{cleanDir}
+	lastEmit := time.Now()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "index:progress", map[string]any{
+			"root":  cleanDir,
+			"files": 0,
+			"scope": "folder",
+		})
+	}
+
+	for len(queue) > 0 {
+		if ctx.Err() != nil || a.isVolumeBusy(cleanDir) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "index:done", map[string]any{
+					"root":      cleanDir,
+					"scope":     "folder",
+					"cancelled": true,
+				})
+			}
+			return
+		}
+		if len(entries) >= smartMaxEntriesPerDrive {
+			break
+		}
+		cur := queue[0]
+		queue = queue[1:]
+
+		items, err := scanner.ListDirImmediate(cur)
+		if err != nil {
+			continue
+		}
+		for _, it := range items {
+			lowerName := strings.ToLower(it.Name)
+			entries = append(entries, smartEntry{
+				path:      it.Path,
+				name:      it.Name,
+				lowerName: lowerName,
+				ext:       it.Ext,
+				isDir:     it.IsDir,
+				size:      it.Size,
+				modTimeNs: it.ModTimeMs * 1e6,
+			})
+			if len(entries) >= smartMaxEntriesPerDrive {
+				break
+			}
+			if it.IsDir && !it.Reparse && !it.Cloud {
+				if lowerName == "$recycle.bin" || lowerName == "system volume information" {
+					continue
+				}
+				queue = append(queue, it.Path)
+			}
+		}
+
+		if a.ctx != nil && time.Since(lastEmit) >= 150*time.Millisecond {
+			lastEmit = time.Now()
+			runtime.EventsEmit(a.ctx, "index:progress", map[string]any{
+				"root":  cleanDir,
+				"files": len(entries),
+				"scope": "folder",
+			})
+		}
+	}
+
+	idx := &smartIndex{
+		root:    cleanDir,
+		scope:   "folder",
+		builtAt: time.Now(),
+		entries: entries,
+	}
+	a.smartMu.Lock()
+	a.smartIndexes[key] = idx
+	a.smartMu.Unlock()
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "index:done", map[string]any{
+			"root":  cleanDir,
+			"files": len(entries),
+			"scope": "folder",
+		})
+	}
+}
+
+func (a *App) getFolderIndex(dir string) *smartIndex {
+	a.smartMu.RLock()
+	defer a.smartMu.RUnlock()
+	return a.smartIndexes[folderIndexKey(dir)]
+}
+
+func (a *App) canAutoRefreshFolder(dir string) bool {
+	if a.isVolumeBusy(dir) || !isFixedDriveRoot(dir) {
+		return false
+	}
+	key := folderIndexKey(dir)
+	a.mu.Lock()
+	running := a.indexing[key]
+	lastTry := a.smartLastAttempt[key]
+	a.mu.Unlock()
+	if running {
+		return false
+	}
+	if !lastTry.IsZero() && time.Since(lastTry) < 2*time.Minute {
+		return false
+	}
+	idx := a.getFolderIndex(dir)
+	return idx == nil || time.Since(idx.builtAt) >= 2*time.Minute
+}
+
 func (a *App) getSmartIndex(root string) *smartIndex {
 	key := strings.ToLower(filepath.Clean(root))
 	if !strings.HasSuffix(key, `\`) && len(key) == 2 && key[1] == ':' {
@@ -346,7 +549,7 @@ func (a *App) canAutoRefreshSmart(root string) (bool, string) {
 	return false, "fresh"
 }
 
-func searchSmartEntries(idx *smartIndex, query, ext, kind string) (hits []fileops.SearchHit, total int) {
+func searchSmartEntries(idx *smartIndex, query, ext, kind, scopeDir string) (hits []fileops.SearchHit, total int) {
 	if idx == nil {
 		return nil, 0
 	}
@@ -359,6 +562,9 @@ func searchSmartEntries(idx *smartIndex, query, ext, kind string) (hits []fileop
 
 	for i := range idx.entries {
 		e := &idx.entries[i]
+		if scopeDir != "" && !isUnderDir(e.path, scopeDir) {
+			continue
+		}
 		if typeFilter == "file" && e.isDir {
 			continue
 		}
