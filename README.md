@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/cleanwin-icon.png" alt="CleanWin logo" width="96" height="96" />
+
 <h1>cleanwin</h1>
 
 <p><strong>See where your disk space really went, clean it safely, and move files fast.</strong></p>

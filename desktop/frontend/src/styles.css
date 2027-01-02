@@ -154,6 +154,15 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 8px 0 2px;
+  flex-shrink: 0;
+}
+
 .tabs-scroll {
   display: flex;
   align-items: flex-end;

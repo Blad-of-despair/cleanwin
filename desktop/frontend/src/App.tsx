@@ -12,6 +12,7 @@ import {
 import {
   BackIcon,
   ChevronRightIcon,
+  CleanWinLogo,
   CloseIcon,
   ComputerIcon,
   CopyIcon,
@@ -946,6 +947,9 @@ export const App: React.FC = () => {
     <div className="shell">
       {/* Tabbed Windows 11 Title Bar */}
       <header className="tabbar">
+        <div className="brand-mark" title="CleanWin Explorer">
+          <CleanWinLogo size={20} />
+        </div>
         <div className="tabs-scroll">
           {tabs.map((t) => (
             <div

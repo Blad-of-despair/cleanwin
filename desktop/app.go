@@ -176,6 +176,7 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.bgCtx, a.bgCancel = context.WithCancel(ctx)
+	go applyWindowIcon()
 	go a.backgroundMonitor()
 }
 

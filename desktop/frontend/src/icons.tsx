@@ -5,22 +5,49 @@ interface IconProps {
   className?: string;
 }
 
+export const CleanWinLogo: React.FC<IconProps> = ({ size = 20, className }) => (
+  <svg width={size} height={size} viewBox="0 0 256 256" className={className} role="img" aria-label="CleanWin">
+    <defs>
+      <clipPath id="cw-ui-tl">
+        <polygon points="0,0 236,0 0,236" />
+      </clipPath>
+      <clipPath id="cw-ui-br">
+        <polygon points="248,0 256,0 256,256 0,256" />
+      </clipPath>
+    </defs>
+    <rect x="8" y="8" width="240" height="240" rx="58" ry="58" fill="#182028" />
+    <g clipPath="url(#cw-ui-tl)">
+      <path d="M44 76 C44 67 51 60 60 60 H94 C100 60 105 63 109 68 L117 77 H186 C195 77 202 84 202 93 V166 C202 175 195 182 186 182 H60 C51 182 44 175 44 166 Z" fill="#00B0DE" />
+      <rect x="58" y="89" width="124" height="68" rx="7" fill="#FFFFFF" />
+      <path d="M58 103 C59 98 63 95 69 95 H192 L177 171 C175 178 169 182 162 182 H54 C47 182 43 176 44 169 Z" fill="#00CAA6" />
+    </g>
+    <g clipPath="url(#cw-ui-br)">
+      <polygon points="150,104 232,104 146,190 64,190" fill="#10AF70" />
+      <polygon points="149,114 177,114 148,143 120,143" fill="#FFFFFF" />
+      <polygon points="185,114 213,114 184,143 156,143" fill="#FFFFFF" />
+      <polygon points="112,151 140,151 111,180 83,180" fill="#FFFFFF" />
+      <polygon points="148,151 176,151 147,180 119,180" fill="#FFFFFF" />
+    </g>
+  </svg>
+);
+
 export const FolderIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 20 20" className={className} aria-hidden="true">
-    <path d="M2 5.2A1.7 1.7 0 0 1 3.7 3.5h3.56c.48 0 .93.2 1.25.55L9.8 5.4h6.5A1.7 1.7 0 0 1 18 7.1v7.7a1.7 1.7 0 0 1-1.7 1.7H3.7A1.7 1.7 0 0 1 2 14.8V5.2Z" fill="#e6b432" />
-    <path d="M2 7.2h16v7.6a1.7 1.7 0 0 1-1.7 1.7H3.7A1.7 1.7 0 0 1 2 14.8V7.2Z" fill="#f7cf54" />
-    <path d="M2 7.2h16v1H2z" fill="rgba(255,255,255,0.35)" />
+    <path d="M2 5.2A1.7 1.7 0 0 1 3.7 3.5h3.56c.48 0 .93.2 1.25.55L9.8 5.4h6.5A1.7 1.7 0 0 1 18 7.1v7.7a1.7 1.7 0 0 1-1.7 1.7H3.7A1.7 1.7 0 0 1 2 14.8V5.2Z" fill="#00B0DE" />
+    <rect x="3.4" y="6.6" width="13.2" height="5" rx="0.9" fill="#FFFFFF" />
+    <path d="M2 8h16v6.8a1.7 1.7 0 0 1-1.7 1.7H3.7A1.7 1.7 0 0 1 2 14.8V8Z" fill="#00CAA6" />
+    <path d="M2 8h16v0.8H2z" fill="rgba(255,255,255,0.28)" />
   </svg>
 );
 
 export const DriveIcon: React.FC<IconProps & { critical?: boolean }> = ({ size = 36, critical }) => (
   <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
-    <rect x="4" y="13" width="32" height="17" rx="3" fill="#7c8794" />
-    <path d="M7 13h26l2.5 10.5H4.5L7 13Z" fill="#b4bec9" />
-    <rect x="4" y="23" width="32" height="7" rx="2.5" fill="#4f5862" />
-    <rect x="8" y="25.5" width="4" height="2" rx="1" fill={critical ? '#ff6b6b' : '#4cc2ff'} />
-    <rect x="14" y="25.5" width="18" height="2" rx="1" fill="#2b3137" />
-    <rect x="4.5" y="13" width="31" height="1" fill="rgba(255,255,255,0.45)" />
+    <rect x="4" y="13" width="32" height="17" rx="3" fill="#2c3a47" />
+    <path d="M7 13h26l2.5 10.5H4.5L7 13Z" fill="#465869" />
+    <rect x="4" y="23" width="32" height="7" rx="2.5" fill="#182028" />
+    <rect x="8" y="25.5" width="4.5" height="2" rx="1" fill={critical ? '#ff6b6b' : '#00CAA6'} />
+    <rect x="14.5" y="25.5" width="17.5" height="2" rx="1" fill="#0f151b" />
+    <rect x="4.5" y="13" width="31" height="1" fill="rgba(255,255,255,0.25)" />
   </svg>
 );
 
@@ -28,7 +55,7 @@ export const DriveMiniIcon: React.FC<IconProps> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <rect x="1.5" y="5" width="13" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.25" />
     <path d="M2.5 5 4 2.5h8L13.5 5" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-    <circle cx="11.5" cy="8.5" r="1" fill="#4cc2ff" />
+    <circle cx="11.5" cy="8.5" r="1" fill="#00CAA6" />
   </svg>
 );
 
@@ -150,10 +177,10 @@ export const PhoneIcon: React.FC<IconProps> = ({ size = 34 }) => (
 
 export const NetworkDriveIcon: React.FC<IconProps & { disconnected?: boolean }> = ({ size = 34, disconnected }) => (
   <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
-    <rect x="5" y="11" width="30" height="14" rx="2.5" fill={disconnected ? '#5c5f63' : '#7c8794'} />
-    <path d="M8 11h24l2 8H6l2-8Z" fill={disconnected ? '#7c8085' : '#b4bec9'} />
-    <rect x="5" y="19" width="30" height="6" rx="2" fill="#485059" />
-    <path d="M20 25v6M11 31h18" stroke={disconnected ? '#9a9a9a' : '#4cc2ff'} strokeWidth="2.2" strokeLinecap="round" />
-    <circle cx="20" cy="31" r="2.2" fill={disconnected ? '#e05252' : '#4cc2ff'} />
+    <rect x="5" y="11" width="30" height="14" rx="2.5" fill={disconnected ? '#4e555c' : '#2c3a47'} />
+    <path d="M8 11h24l2 8H6l2-8Z" fill={disconnected ? '#6b727a' : '#465869'} />
+    <rect x="5" y="19" width="30" height="6" rx="2" fill="#182028" />
+    <path d="M20 25v6M11 31h18" stroke={disconnected ? '#9a9a9a' : '#10AF70'} strokeWidth="2.2" strokeLinecap="round" />
+    <circle cx="20" cy="31" r="2.2" fill={disconnected ? '#e05252' : '#00CAA6'} />
   </svg>
 );

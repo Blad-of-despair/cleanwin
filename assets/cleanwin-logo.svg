@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="CleanWin logo">
+  <defs>
+    <!-- Exact parallel 45° split: x + y <= 236 (folder) | x + y >= 248 (window grid) -->
+    <clipPath id="cw-top-left">
+      <polygon points="0,0 236,0 0,236" />
+    </clipPath>
+    <clipPath id="cw-bottom-right">
+      <polygon points="248,0 256,0 256,256 0,256" />
+    </clipPath>
+  </defs>
+
+  <!-- Rounded dark charcoal squircle -->
+  <rect x="8" y="8" width="240" height="240" rx="58" ry="58" fill="#182028" />
+
+  <!-- Top-left half: cyan/teal folder with crisp white document peek -->
+  <g clip-path="url(#cw-top-left)">
+    <path
+      d="M44 76 C44 67 51 60 60 60 H94 C100 60 105 63 109 68 L117 77 H186 C195 77 202 84 202 93 V166 C202 175 195 182 186 182 H60 C51 182 44 175 44 166 Z"
+      fill="#00B0DE"
+    />
+    <rect x="58" y="89" width="124" height="68" rx="7" fill="#FFFFFF" />
+    <path
+      d="M58 103 C59 98 63 95 69 95 H192 L177 171 C175 178 169 182 162 182 H54 C47 182 43 176 44 169 Z"
+      fill="#00CAA6"
+    />
+  </g>
+
+  <!-- Bottom-right half: emerald 45° slanted 4-pane Windows grid -->
+  <g clip-path="url(#cw-bottom-right)">
+    <polygon points="150,104 232,104 146,190 64,190" fill="#10AF70" />
+    <polygon points="149,114 177,114 148,143 120,143" fill="#FFFFFF" />
+    <polygon points="185,114 213,114 184,143 156,143" fill="#FFFFFF" />
+    <polygon points="112,151 140,151 111,180 83,180" fill="#FFFFFF" />
+    <polygon points="148,151 176,151 147,180 119,180" fill="#FFFFFF" />
+  </g>
+</svg>
