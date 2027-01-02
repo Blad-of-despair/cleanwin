@@ -167,14 +167,18 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		return TransferReport{}, err
 	}
 	workers := opts.Workers
+	largeWorkers := 4
 	if workers <= 0 {
-		workers = runtime.GOMAXPROCS(0) * 2
-		if workers < 8 {
-			workers = 8
+		workers, largeWorkers = detectOptimalWorkers(absSrc, absDst)
+	} else if isRemovableOrFAT(absDst) || isRemovableOrFAT(absSrc) {
+		// Even with an explicit worker hint, avoid thrashing removable/FAT32 media with concurrent large writes.
+		largeWorkers = 1
+		if workers > 2 && isFAT32(absDst) {
+			workers = 1
 		}
-		if workers > 16 {
-			workers = 16
-		}
+	}
+	if workers < largeWorkers {
+		largeWorkers = workers
 	}
 
 	// Check if destination already exists; if brand-new, skip per-file Lstat conflict checks.
@@ -358,13 +362,24 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		}
 	}
 
-	largeWorkers := 4
-	if workers < largeWorkers {
-		largeWorkers = workers
-	}
 	// Start workers immediately so copying overlaps with directory enumeration!
-	startWorkers(smallCh, workers, false)
-	startWorkers(largeCh, largeWorkers, true)
+	// Wait: when workers == 1 (USB/FAT32 sequential mode), keep total concurrent writers strictly at 1
+	// by using a single unified queue so small and large files never fight for the same erase block.
+	if workers == 1 && largeWorkers == 1 {
+		unifiedCh := make(chan copyTask, 4096)
+		startWorkers(unifiedCh, 1, true)
+		smallCh = unifiedCh
+		largeCh = unifiedCh
+	} else {
+		startWorkers(smallCh, workers, false)
+		startWorkers(largeCh, largeWorkers, true)
+	}
+	closeChannels := func() {
+		close(smallCh)
+		if largeCh != smallCh {
+			close(largeCh)
+		}
+	}
 
 	// Producer: stream discovered files directly into smallCh / largeCh via FindFirstFileExW.
 	if !srcInfo.IsDir() {
@@ -373,8 +388,7 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 			target = filepath.Join(absDst, filepath.Base(absSrc))
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			close(smallCh)
-			close(largeCh)
+			closeChannels()
 			workerWG.Wait()
 			return TransferReport{}, err
 		}
@@ -389,8 +403,7 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		}
 	} else {
 		if err := os.MkdirAll(absDst, 0o755); err != nil {
-			close(smallCh)
-			close(largeCh)
+			closeChannels()
 			workerWG.Wait()
 			return TransferReport{}, err
 		}
@@ -438,8 +451,7 @@ func Transfer(ctx context.Context, src, dst string, opts TransferOptions) (Trans
 		}
 	}
 
-	close(smallCh)
-	close(largeCh)
+	closeChannels()
 	workerWG.Wait()
 	emitProgress(true)
 
@@ -619,4 +631,65 @@ func bytesPerSec(b uint64, d time.Duration) float64 {
 		return 0
 	}
 	return float64(b) / d.Seconds()
+}
+
+// detectOptimalWorkers selects safe, high-throughput concurrency based on volume type & filesystem:
+//   - Removable USB / FAT32: 1 sequential writer (prevents controller erase-block & FAT lock thrashing)
+//   - exFAT fixed/USB: 2 small / 1 large
+//   - Network share (SMB): 4 small / 2 large
+//   - Fixed NVMe/SSD NTFS: 8-16 small / 4 large
+func detectOptimalWorkers(src, dst string) (small int, large int) {
+	dstType, dstFS := volumeTypeAndFS(dst)
+	srcType, srcFS := volumeTypeAndFS(src)
+	if dstType == windows.DRIVE_REMOVABLE || srcType == windows.DRIVE_REMOVABLE {
+		if strings.EqualFold(dstFS, "FAT32") || strings.EqualFold(dstFS, "FAT") ||
+			strings.EqualFold(srcFS, "FAT32") || strings.EqualFold(srcFS, "FAT") {
+			return 1, 1
+		}
+		return 2, 1
+	}
+	if strings.EqualFold(dstFS, "FAT32") || strings.EqualFold(dstFS, "FAT") {
+		return 1, 1
+	}
+	if strings.EqualFold(dstFS, "EXFAT") {
+		return 2, 1
+	}
+	if dstType == windows.DRIVE_REMOTE || srcType == windows.DRIVE_REMOTE {
+		return 4, 2
+	}
+	w := runtime.GOMAXPROCS(0) * 2
+	if w < 8 {
+		w = 8
+	}
+	if w > 16 {
+		w = 16
+	}
+	return w, 4
+}
+
+func isRemovableOrFAT(path string) bool {
+	dt, fs := volumeTypeAndFS(path)
+	return dt == windows.DRIVE_REMOVABLE || strings.EqualFold(fs, "FAT32") || strings.EqualFold(fs, "FAT")
+}
+
+func isFAT32(path string) bool {
+	_, fs := volumeTypeAndFS(path)
+	return strings.EqualFold(fs, "FAT32") || strings.EqualFold(fs, "FAT")
+}
+
+func volumeTypeAndFS(path string) (uint32, string) {
+	vol := filepath.VolumeName(path)
+	if vol == "" {
+		return windows.DRIVE_UNKNOWN, ""
+	}
+	rootPtr, err := windows.UTF16PtrFromString(vol + `\`)
+	if err != nil {
+		return windows.DRIVE_UNKNOWN, ""
+	}
+	dt := windows.GetDriveType(rootPtr)
+	var fsBuf [64]uint16
+	if err := windows.GetVolumeInformation(rootPtr, nil, 0, nil, nil, nil, &fsBuf[0], uint32(len(fsBuf))); err != nil {
+		return dt, ""
+	}
+	return dt, syscall.UTF16ToString(fsBuf[:])
 }

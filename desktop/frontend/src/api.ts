@@ -21,7 +21,13 @@ interface WailsAppBridge {
   WindowToggleMaximize(): Promise<boolean>;
   WindowClose(): Promise<void>;
   GetAppInfo(): Promise<AppInfo>;
+  RelaunchAsAdmin(): Promise<void>;
+  CheckAdminRequired(path: string): Promise<{ required: boolean; reason?: string }>;
+  CancelPendingThumbnails(): Promise<void>;
+  GetThumbnail(path: string, size: number): Promise<string>;
   ListDrives(): Promise<DriveInfo[]>;
+  RefreshDrives(includeDevices: boolean): Promise<void>;
+  GetCachedQuickBloat(): Promise<QuickBloatSummary | null>;
   ListShellDevices(): Promise<ShellDevice[]>;
   ListShellFolder(shellPath: string): Promise<DirItem[]>;
   ListDir(path: string): Promise<DirItem[]>;
@@ -57,6 +63,8 @@ declare global {
     go?: { main?: { App?: WailsAppBridge } };
     runtime?: {
       EventsOn: (event: string, cb: (data: unknown) => void) => () => void;
+      OnFileDrop?: (cb: (x: number, y: number, paths: string[]) => void, useDropTarget: boolean) => void;
+      OnFileDropOff?: () => void;
     };
   }
 }
@@ -74,7 +82,13 @@ export const api = {
   toggleMaximize: () => getApp().WindowToggleMaximize(),
   close: () => getApp().WindowClose(),
   getAppInfo: () => getApp().GetAppInfo(),
+  relaunchAsAdmin: () => getApp().RelaunchAsAdmin(),
+  checkAdminRequired: (path: string) => getApp().CheckAdminRequired(path),
+  cancelPendingThumbnails: () => getApp().CancelPendingThumbnails(),
+  getThumbnail: (path: string, size = 256) => getApp().GetThumbnail(path, size),
   listDrives: () => getApp().ListDrives(),
+  refreshDrives: (includeDevices = false) => getApp().RefreshDrives(includeDevices),
+  getCachedQuickBloat: () => getApp().GetCachedQuickBloat(),
   listShellDevices: () => getApp().ListShellDevices(),
   listShellFolder: (shellPath: string) => getApp().ListShellFolder(shellPath),
   listDir: (path: string) => getApp().ListDir(path),
@@ -110,4 +124,13 @@ export function onEvent<T>(name: string, cb: (data: T) => void): () => void {
   const rt = window.runtime;
   if (!rt?.EventsOn) return () => {};
   return rt.EventsOn(name, (raw) => cb(raw as T));
+}
+
+export function onFileDrop(cb: (x: number, y: number, paths: string[]) => void): () => void {
+  const rt = window.runtime;
+  if (!rt?.OnFileDrop) return () => {};
+  rt.OnFileDrop(cb, false);
+  return () => {
+    rt.OnFileDropOff?.();
+  };
 }

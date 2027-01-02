@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, onEvent } from './api';
+import { api, onEvent, onFileDrop } from './api';
 import {
   baseNameOf,
   driveRootOf,
@@ -35,6 +35,7 @@ import {
   UpIcon,
 } from './icons';
 import { FolderTable, SearchTable, SortKey } from './components/VirtualList';
+import { FileGridView, useItemThumbnail } from './components/FileGridView';
 import { ContextMenu, ContextMenuItem } from './components/ContextMenu';
 import { EditorModal, isEditableFile, PropertiesModal } from './components/OverlayModals';
 import {
@@ -55,6 +56,7 @@ import type {
   TabState,
   TransferEvent,
   ViewKind,
+  ViewMode,
 } from './types';
 
 function makeTab(view: ViewKind = 'thispc', path = ''): TabState {
@@ -101,6 +103,61 @@ function tabTitle(t: TabState, drives: DriveInfo[], shellDevices: ShellDevice[])
   }
 }
 
+const VIEW_MODES: { id: ViewMode; label: string; zoom: number }[] = [
+  { id: 'xl', label: 'Extra large icons', zoom: 120 },
+  { id: 'lg', label: 'Large icons', zoom: 88 },
+  { id: 'md', label: 'Medium icons', zoom: 64 },
+  { id: 'sm', label: 'Small icons', zoom: 44 },
+  { id: 'list', label: 'List', zoom: 44 },
+  { id: 'details', label: 'Details', zoom: 44 },
+  { id: 'tiles', label: 'Tiles', zoom: 56 },
+];
+
+const DetailsPane: React.FC<{
+  item: DirItem | null;
+  readOnly?: boolean;
+  onOpen: (item: DirItem) => void;
+}> = ({ item, readOnly, onOpen }) => {
+  const thumb = useItemThumbnail(item, Boolean(item && !readOnly), 320);
+  if (!item) {
+    return (
+      <aside className="details-pane">
+        <div style={{ fontSize: 14, fontWeight: 500 }}>Details</div>
+        <div className="details-preview">No item selected</div>
+        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+          Select a file or folder to preview its thumbnail and metadata. Double-click to open.
+        </div>
+      </aside>
+    );
+  }
+  return (
+    <aside className="details-pane">
+      <div style={{ fontSize: 14, fontWeight: 500 }}>Details</div>
+      <div className="details-preview">
+        {thumb ? (
+          <img src={thumb} alt={item.name} />
+        ) : item.is_dir ? (
+          <FolderIcon size={48} />
+        ) : (
+          <span style={{ fontSize: 13, fontWeight: 500 }}>{item.ext ? item.ext.toUpperCase() : 'FILE'}</span>
+        )}
+      </div>
+      <div style={{ fontSize: 14, fontWeight: 500, wordBreak: 'break-word' }}>{item.name}</div>
+      <div className="details-meta-row">
+        <span>Type</span>
+        <span>{item.is_dir ? 'Folder' : item.ext ? `${item.ext.replace(/^\./, '').toUpperCase()} file` : 'File'}</span>
+      </div>
+      <div className="details-meta-row">
+        <span>Size</span>
+        <span>{item.is_dir ? '—' : item.cloud ? 'Cloud' : formatBytes(item.size_bytes)}</span>
+      </div>
+      <button className="cmd-btn primary" style={{ justifyContent: 'center', marginTop: 4 }} onClick={() => onOpen(item)}>
+        Open
+      </button>
+    </aside>
+  );
+};
+
 export const App: React.FC = () => {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
@@ -126,6 +183,34 @@ export const App: React.FC = () => {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortAsc, setSortAsc] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>('lg');
+  const [zoomPx, setZoomPx] = useState<number>(88);
+  const [showDetails, setShowDetails] = useState<boolean>(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState<boolean>(false);
+  const [snackbar, setSnackbar] = useState<string>('');
+  const snackTimerRef = useRef<number | null>(null);
+
+  const showSnack = useCallback((msg: string) => {
+    setSnackbar(msg);
+    if (snackTimerRef.current) window.clearTimeout(snackTimerRef.current);
+    snackTimerRef.current = window.setTimeout(() => setSnackbar(''), 3200);
+  }, []);
+
+  const applyViewMode = (mode: ViewMode) => {
+    const found = VIEW_MODES.find((v) => v.id === mode);
+    setViewMode(mode);
+    if (found) setZoomPx(found.zoom);
+    setViewMenuOpen(false);
+  };
+
+  const applyZoom = (nextPx: number) => {
+    const c = Math.max(40, Math.min(136, nextPx));
+    setZoomPx(c);
+    if (c >= 108) setViewMode('xl');
+    else if (c >= 76) setViewMode('lg');
+    else if (c >= 56) setViewMode('md');
+    else setViewMode('sm');
+  };
 
   const [editingAddr, setEditingAddr] = useState(false);
   const [addrDraft, setAddrDraft] = useState('');
@@ -133,6 +218,7 @@ export const App: React.FC = () => {
   const [clipboard, setClipboard] = useState<{ paths: string[]; cut: boolean } | null>(null);
   const [txEngine, setTxEngine] = useState<'win32' | 'robocopy'>('win32');
   const [transfers, setTransfers] = useState<TransferEvent[]>([]);
+  const [showAllTransfers, setShowAllTransfers] = useState(false);
   const [indexingMsg, setIndexingMsg] = useState('');
   const [dropNavKey, setDropNavKey] = useState('');
 
@@ -148,15 +234,33 @@ export const App: React.FC = () => {
   const [modalInput, setModalInput] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const txTimersRef = useRef<Map<string, number>>(new Map());
+  const folderRefreshTimerRef = useRef<number | null>(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
 
-  const refreshDrives = useCallback(async () => {
-    try {
-      setDrives(await api.listDrives());
-    } catch {
-      /* ignore */
+  const dismissTransfer = useCallback((id: string) => {
+    const t = txTimersRef.current.get(id);
+    if (t !== undefined) {
+      window.clearTimeout(t);
+      txTimersRef.current.delete(id);
     }
+    setTransfers((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  const scheduleAutoDismiss = useCallback((id: string, delayMs: number) => {
+    const existing = txTimersRef.current.get(id);
+    if (existing !== undefined) window.clearTimeout(existing);
+    const tid = window.setTimeout(() => {
+      txTimersRef.current.delete(id);
+      setTransfers((prev) => prev.filter((p) => p.id !== id));
+    }, delayMs);
+    txTimersRef.current.set(id, tid);
+  }, []);
+
+  const refreshDrives = useCallback(async (includeDevices = true) => {
     try {
-      setShellDevices(await api.listShellDevices());
+      await api.refreshDrives(includeDevices);
     } catch {
       /* ignore */
     }
@@ -171,14 +275,28 @@ export const App: React.FC = () => {
       } catch {
         /* ignore */
       }
-      await refreshDrives();
+      // Load cached drive snapshot immediately; background monitor emits devices & bloat asynchronously.
       try {
-        setBloat(await api.scanQuickBloat());
+        const initialDrives = await api.listDrives();
+        if (initialDrives) setDrives(initialDrives);
+      } catch {
+        /* ignore */
+      }
+      try {
+        const cachedBloat = await api.getCachedQuickBloat();
+        if (cachedBloat) setBloat(cachedBloat);
       } catch {
         /* ignore */
       }
     })();
-  }, [refreshDrives]);
+    return () => {
+      txTimersRef.current.forEach((tid) => window.clearTimeout(tid));
+      txTimersRef.current.clear();
+      if (folderRefreshTimerRef.current !== null) {
+        window.clearTimeout(folderRefreshTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -212,12 +330,22 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Subscribe once to background monitor & job events (never re-subscribe on folder navigation).
   useEffect(() => {
     const offs = [
+      onEvent<DriveInfo[]>('drives:updated', (list) => {
+        setDrives(Array.isArray(list) ? list : []);
+      }),
+      onEvent<ShellDevice[]>('devices:updated', (list) => {
+        setShellDevices(Array.isArray(list) ? list : []);
+      }),
+      onEvent<QuickBloatSummary>('bloat:updated', (summary) => {
+        if (summary) setBloat(summary);
+      }),
       onEvent<TransferEvent>('transfer:progress', (ev) => {
         setTransfers((prev) => {
           const idx = prev.findIndex((p) => p.id === ev.id);
-          if (idx === -1) return [ev, ...prev].slice(0, 8);
+          if (idx === -1) return [ev, ...prev].slice(0, 12);
           const next = [...prev];
           next[idx] = ev;
           return next;
@@ -226,13 +354,28 @@ export const App: React.FC = () => {
       onEvent<TransferEvent>('transfer:done', (ev) => {
         setTransfers((prev) => {
           const idx = prev.findIndex((p) => p.id === ev.id);
-          if (idx === -1) return [ev, ...prev].slice(0, 8);
+          if (idx === -1) return [ev, ...prev].slice(0, 12);
           const next = [...prev];
           next[idx] = ev;
           return next;
         });
-        if (activeTab.view === 'folder') {
-          void loadFolder(activeTab.path);
+        // Auto-dismiss finished transfers (keep errors visible until manually dismissed).
+        if (!ev.error) {
+          scheduleAutoDismiss(ev.id, ev.cancelled ? 4000 : 5000);
+        }
+        // Debounce folder reload when multiple transfers complete back-to-back.
+        const cur = activeTabRef.current;
+        if (cur.view === 'folder') {
+          if (folderRefreshTimerRef.current !== null) {
+            window.clearTimeout(folderRefreshTimerRef.current);
+          }
+          const targetPath = cur.path;
+          folderRefreshTimerRef.current = window.setTimeout(() => {
+            folderRefreshTimerRef.current = null;
+            if (activeTabRef.current.view === 'folder' && activeTabRef.current.path === targetPath) {
+              void loadFolder(targetPath);
+            }
+          }, 350);
         }
       }),
       onEvent<{ root: string; files: number }>('index:progress', (ev) => {
@@ -240,13 +383,32 @@ export const App: React.FC = () => {
       }),
       onEvent<{ root: string; error?: string }>('index:done', (ev) => {
         setIndexingMsg(ev.error ? `Index failed: ${ev.error}` : '');
-        void refreshDrives();
+        void refreshDrives(false);
       }),
     ];
     return () => offs.forEach((off) => off());
-  }, [activeTab.view, activeTab.path, refreshDrives, loadFolder]);
+  }, [loadFolder, refreshDrives, scheduleAutoDismiss]);
+
+  // Native OS drag-and-drop (e.g. from Windows Desktop or File Explorer into CleanWin).
+  useEffect(() => {
+    return onFileDrop((x, y, paths) => {
+      if (!paths || paths.length === 0) return;
+      const el = document.elementFromPoint(x, y) as HTMLElement | null;
+      const targetEl = el?.closest('[data-drop-path]') as HTMLElement | null;
+      const explicitDest = targetEl?.getAttribute('data-drop-path') || '';
+      const dest = explicitDest || (activeTab.view === 'folder' ? activeTab.path : '');
+      if (!dest) {
+        showSnack('Open a folder or drop onto a drive/folder in the sidebar to copy files.');
+        return;
+      }
+      showSnack(`Copying ${paths.length} item(s) to ${baseNameOf(dest) || dest}...`);
+      void startDropTransfer(dest, paths, false);
+    });
+  }, [activeTab.view, activeTab.path, showSnack]);
 
   useEffect(() => {
+    // Drop any pending thumbnail jobs from the previous folder immediately.
+    void api.cancelPendingThumbnails().catch(() => {});
     setSelected(new Set());
     if (activeTab.view === 'folder') {
       void loadFolder(activeTab.path);
@@ -380,7 +542,7 @@ export const App: React.FC = () => {
         move,
         engine: txEngine,
         conflict: 'skip',
-        workers: 16,
+        workers: 0, // Auto-tune: 1 sequential writer on USB/FAT32, 8-16 on NVMe NTFS
         verify: false,
       });
     } catch (e) {
@@ -575,8 +737,12 @@ export const App: React.FC = () => {
         await api.renameItem(current.path, modalInput);
         if (activeTab.view === 'folder') await loadFolder(activeTab.path);
       } else if (current.kind === 'delete') {
-        await api.deleteItems(current.paths, false);
+        const res = await api.deleteItems(current.paths, false);
         setSelected(new Set());
+        if (res.errors && Object.keys(res.errors).length > 0) {
+          const firstErr = Object.values(res.errors)[0];
+          showSnack(`Some items could not be deleted: ${firstErr}`);
+        }
         if (activeTab.view === 'folder') await loadFolder(activeTab.path);
       }
     } catch (e) {
@@ -802,7 +968,39 @@ export const App: React.FC = () => {
           <TrashIcon />
         </button>
         <div className="cmd-spacer" />
-        <span className="muted" style={{ fontSize: 11.5, marginRight: 4 }}>Copy engine:</span>
+        <div className="segmented" title="Switch Details / Grid view">
+          <button
+            className={`seg-btn${viewMode === 'details' ? ' active' : ''}`}
+            onClick={() => applyViewMode('details')}
+            aria-label="Details view"
+          >
+            ☰
+          </button>
+          <button
+            className={`seg-btn${viewMode !== 'details' ? ' active' : ''}`}
+            onClick={() => applyViewMode('lg')}
+            aria-label="Grid view"
+          >
+            ⊞
+          </button>
+        </div>
+        <button
+          className="cmd-btn outlined"
+          onClick={(e) => {
+            e.stopPropagation();
+            setViewMenuOpen((v) => !v);
+          }}
+        >
+          {VIEW_MODES.find((v) => v.id === viewMode)?.label ?? 'View'} ▾
+        </button>
+        <button
+          className={`cmd-btn${showDetails ? ' tonal' : ''}`}
+          onClick={() => setShowDetails((v) => !v)}
+        >
+          Details
+        </button>
+        <div className="cmd-sep" />
+        <span className="muted" style={{ fontSize: 11.5, marginRight: 4 }}>Engine:</span>
         <select
           className="cmd-select"
           value={txEngine}
@@ -951,6 +1149,7 @@ export const App: React.FC = () => {
                   key={q.path}
                   className={`nav-item${activeTab.view === 'folder' && activeTab.path.toLowerCase() === q.path.toLowerCase() ? ' active' : ''}${dropNavKey === q.path ? ' drop-target' : ''}`}
                   onClick={() => navigate('folder', q.path)}
+                  data-drop-path={q.path}
                   {...navDropProps(q.path, q.path)}
                 >
                   <NavIcon kind={q.kind} size={15} />
@@ -966,6 +1165,7 @@ export const App: React.FC = () => {
               key={d.root}
               className={`nav-item${activeTab.view === 'folder' && activeTab.path.toLowerCase() === d.root.toLowerCase() ? ' active' : ''}${dropNavKey === d.root ? ' drop-target' : ''}`}
               onClick={() => navigate('folder', d.root)}
+              data-drop-path={d.root}
               {...navDropProps(d.root, d.root)}
             >
               <DriveMiniIcon size={15} />
@@ -1192,11 +1392,35 @@ export const App: React.FC = () => {
 
           {activeTab.view === 'folder' &&
             (dirError ? (
-              <div className="empty-state">
-                <h3>Cannot open folder</h3>
-                <p>{dirError}</p>
-              </div>
-            ) : (
+              dirError.includes('ADMIN_REQUIRED:') ? (
+                <div className="content-scroll">
+                  <div className="admin-gate">
+                    <div className="admin-gate-icon">
+                      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                        <path d="M12 3L4 6.5v5.2c0 4.8 3.4 9.1 8 10.3 4.6-1.2 8-5.5 8-10.3V6.5L12 3Z" />
+                        <path d="M12 8v4M12 15.5h.01" strokeLinecap="round" />
+                      </svg>
+                    </div>
+                    <h3>Administrator access required</h3>
+                    <p>{dirError.replace(/^.*ADMIN_REQUIRED:\s*/, '')}</p>
+                    <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+                      <button className="cmd-btn outlined" onClick={goBack}>Go back</button>
+                      <button
+                        className="cmd-btn primary"
+                        onClick={() => void api.relaunchAsAdmin().catch((e) => showSnack(String(e)))}
+                      >
+                        Restart as Administrator
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="empty-state">
+                  <h3>Cannot open folder</h3>
+                  <p>{dirError}</p>
+                </div>
+              )
+            ) : viewMode === 'details' ? (
               <FolderTable
                 items={dirItems}
                 selected={selected}
@@ -1211,6 +1435,25 @@ export const App: React.FC = () => {
                 onItemContextMenu={openFileMenu}
                 onBgContextMenu={openBgMenu}
                 onDropOnFolder={(dest, srcs, mv) => void startDropTransfer(dest, srcs, mv)}
+              />
+            ) : (
+              <FileGridView
+                items={dirItems}
+                viewMode={viewMode}
+                zoomPx={zoomPx}
+                elevated={Boolean(info?.elevated)}
+                selected={selected}
+                sortKey={sortKey}
+                sortAsc={sortAsc}
+                onSelect={handleSelect}
+                onOpen={(item) => {
+                  if (item.is_dir) navigate('folder', item.path);
+                  else void api.openPath(item.path);
+                }}
+                onItemContextMenu={openFileMenu}
+                onBgContextMenu={openBgMenu}
+                onDropOnFolder={(dest, srcs, mv) => void startDropTransfer(dest, srcs, mv)}
+                onZoomDelta={(d) => applyZoom(zoomPx + d)}
               />
             ))}
 
@@ -1290,49 +1533,109 @@ export const App: React.FC = () => {
           {activeTab.view === 'categories' && <CategoriesView drives={drives} />}
           {activeTab.view === 'tidy' && <TidyView drives={drives} onReveal={(p) => void api.revealInExplorer(p)} />}
         </main>
+        {showDetails && (activeTab.view === 'folder' || activeTab.view === 'shellfolder') && !dirError && (
+          <DetailsPane
+            item={selected.size === 1 ? dirItems.find((i) => selected.has(i.path)) ?? null : null}
+            readOnly={activeTab.view === 'shellfolder'}
+            onOpen={(item) => {
+              if (activeTab.view === 'shellfolder') {
+                if (item.is_dir) navigate('shellfolder', item.path);
+                else void api.openInExplorer(activeTab.path);
+              } else if (item.is_dir) {
+                navigate('folder', item.path);
+              } else {
+                void api.openPath(item.path);
+              }
+            }}
+          />
+        )}
       </div>
 
-      {/* Collapsible Transfer Drawer */}
-      {transfers.length > 0 && (
-        <div className="transfer-drawer">
-          {transfers.map((tx) => {
-            const pct = tx.total_bytes > 0 ? Math.min(100, (tx.bytes_done * 100) / tx.total_bytes) : tx.done ? 100 : 0;
-            return (
-              <div className="tx-row" key={tx.id}>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {tx.done
-                    ? tx.cancelled
-                      ? `Cancelled: ${tx.label}`
-                      : tx.error
-                      ? `Error: ${tx.label}`
-                      : `Done (${tx.mode}): ${tx.label}`
-                    : `${tx.label} → ${baseNameOf(tx.dst)}`}
+      {/* Collapsible Transfer Notification Drawer (1 visible by default + Show more) */}
+      {transfers.length > 0 && (() => {
+        const primary =
+          transfers.find((t) => !t.done) ??
+          transfers.find((t) => Boolean(t.error)) ??
+          transfers[0];
+        const expanded = showAllTransfers && transfers.length > 1;
+        const visibleList = expanded ? transfers : [primary];
+        const hiddenCount = transfers.length - visibleList.length;
+        const hasDone = transfers.some((t) => t.done);
+        return (
+          <div className="transfer-drawer">
+            {transfers.length > 1 && (
+              <div className="tx-summary-bar">
+                <span>
+                  {expanded
+                    ? `Showing all ${transfers.length} transfers`
+                    : `Showing 1 of ${transfers.length} transfers`}
                 </span>
-                <div className="tx-bar-track">
-                  <div className={`tx-bar-fill${tx.error ? ' error' : ''}`} style={{ width: `${pct}%` }} />
-                </div>
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  {tx.done
-                    ? tx.error ?? `${formatBytes(tx.bytes_done)} at ${formatBytes(tx.bytes_per_sec)}/s`
-                    : `${formatBytes(tx.bytes_per_sec)}/s, ${formatETA(tx.eta_sec)}`}
-                </span>
-                {tx.done ? (
+                <span className="tx-actions">
+                  {expanded && hasDone && (
+                    <button
+                      className="inline-link"
+                      onClick={() => {
+                        transfers.filter((t) => t.done).forEach((t) => dismissTransfer(t.id));
+                      }}
+                    >
+                      Clear done
+                    </button>
+                  )}
                   <button
                     className="inline-link"
-                    onClick={() => setTransfers((prev) => prev.filter((p) => p.id !== tx.id))}
+                    onClick={() => setShowAllTransfers((v) => !v)}
                   >
-                    Dismiss
+                    {expanded ? 'Show less' : `Show more (+${hiddenCount})`}
                   </button>
-                ) : (
-                  <button className="inline-link" style={{ color: 'var(--danger)' }} onClick={() => void api.cancelTransfer(tx.id)}>
-                    Cancel
-                  </button>
-                )}
+                </span>
               </div>
-            );
-          })}
-        </div>
-      )}
+            )}
+            {visibleList.map((tx) => {
+              const pct = tx.total_bytes > 0 ? Math.min(100, (tx.bytes_done * 100) / tx.total_bytes) : tx.done ? 100 : 0;
+              return (
+                <div className="tx-row" key={tx.id}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {tx.done
+                      ? tx.cancelled
+                        ? `Cancelled: ${tx.label}`
+                        : tx.error
+                        ? `Error: ${tx.label}`
+                        : `Done (${tx.mode}): ${tx.label}`
+                      : `${tx.label} → ${baseNameOf(tx.dst)}`}
+                  </span>
+                  <div className="tx-bar-track">
+                    <div className={`tx-bar-fill${tx.error ? ' error' : ''}`} style={{ width: `${pct}%` }} />
+                  </div>
+                  <span style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {tx.done
+                      ? tx.error ?? `${formatBytes(tx.bytes_done)} at ${formatBytes(tx.bytes_per_sec)}/s`
+                      : `${formatBytes(tx.bytes_per_sec)}/s, ${formatETA(tx.eta_sec)}`}
+                  </span>
+                  <span className="tx-actions">
+                    {tx.done ? (
+                      <button
+                        className="inline-link"
+                        title={tx.error ? 'Dismiss error' : 'Auto-dismisses shortly'}
+                        onClick={() => dismissTransfer(tx.id)}
+                      >
+                        Dismiss
+                      </button>
+                    ) : (
+                      <button
+                        className="inline-link"
+                        style={{ color: 'var(--danger)' }}
+                        onClick={() => void api.cancelTransfer(tx.id)}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* Status Bar */}
       <footer className="statusbar">
@@ -1354,6 +1657,19 @@ export const App: React.FC = () => {
           {indexingMsg && <span style={{ color: 'var(--accent)' }}>{indexingMsg}</span>}
         </div>
         <div className="status-right">
+          {(activeTab.view === 'folder' || activeTab.view === 'shellfolder') && (
+            <div className="zoom-bar" title="Zoom icons (or Ctrl + Scroll)">
+              <span>Zoom</span>
+              <input
+                type="range"
+                min={40}
+                max={136}
+                value={zoomPx}
+                onChange={(e) => applyZoom(Number(e.target.value))}
+              />
+              <span>{Math.round((zoomPx / 88) * 100)}%</span>
+            </div>
+          )}
           <span>{info?.elevated ? 'Administrator ($MFT ready)' : 'Standard mode'}</span>
           <button
             className="inline-link"
@@ -1364,6 +1680,27 @@ export const App: React.FC = () => {
           </button>
         </div>
       </footer>
+
+      {viewMenuOpen && (
+        <div
+          className="ctx-menu"
+          style={{ top: 92, right: 160, width: 210 }}
+          onMouseLeave={() => setViewMenuOpen(false)}
+        >
+          {VIEW_MODES.map((m) => (
+            <button
+              key={m.id}
+              className={`ctx-item${viewMode === m.id ? ' active' : ''}`}
+              onClick={() => applyViewMode(m.id)}
+            >
+              <span>{m.label}</span>
+              {viewMode === m.id && <span>✓</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {snackbar && <div className="snackbar">{snackbar}</div>}
 
       {ctxMenu && (
         <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />

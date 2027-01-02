@@ -87,12 +87,27 @@ type TextFileContent struct {
 	Size    int    `json:"size_bytes"`
 }
 
-// ListShellDevices enumerates connected phones (MTP/WPD), cameras, and network shortcuts in This PC.
+// ListShellDevices returns the cached portable/MTP device list immediately.
+// Use RefreshDrives(true) to trigger a background rescan via Shell.Application.
 func (a *App) ListShellDevices() []ShellDevice {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	a.cacheMu.RLock()
+	cached := a.devicesCache
+	ready := a.devicesLoaded
+	a.cacheMu.RUnlock()
+	if ready {
+		return cached
+	}
+	return a.fetchShellDevices(a.bgCtx)
+}
+
+func (a *App) fetchShellDevices(parent context.Context) []ShellDevice {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
-	script := `$sh = New-Object -ComObject Shell.Application; $pc = $sh.Namespace(17); $pc.Items() | Where-Object { -not ($_.Path -match '^[A-Za-z]:\\$') } | ForEach-Object { [PSCustomObject]@{ Name=[string]$_.Name; Type=[string]$_.Type; Path=[string]$_.Path; IsFolder=[bool]$_.IsFolder } } | ConvertTo-Json -Compress`
+	script := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $sh = New-Object -ComObject Shell.Application; $pc = $sh.Namespace(17); $pc.Items() | Where-Object { -not ($_.Path -match '^[A-Za-z]:\\$') } | ForEach-Object { [PSCustomObject]@{ Name=[string]$_.Name; Type=[string]$_.Type; Path=[string]$_.Path; IsFolder=[bool]$_.IsFolder } } | ConvertTo-Json -Compress`
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	raw, err := cmd.Output()
@@ -126,11 +141,15 @@ func (a *App) ListShellDevices() []ShellDevice {
 			continue
 		}
 		lowerType := strings.ToLower(it.Type)
+		lowerPath := strings.ToLower(it.Path)
 		kind := "virtual"
 		switch {
-		case strings.Contains(lowerType, "phone") || strings.Contains(lowerType, "portable") || strings.Contains(lowerType, "camera") || strings.Contains(lowerType, "media player"):
+		case strings.Contains(lowerType, "phone") || strings.Contains(lowerType, "mobile") || strings.Contains(lowerType, "portable") || strings.Contains(lowerType, "camera") || strings.Contains(lowerType, "media player") || strings.Contains(lowerType, "mtp") || strings.Contains(lowerPath, `\\?\usb#`) || strings.Contains(lowerPath, `\\?\wpdbusenumroot#`) || strings.Contains(lowerPath, "{6ac27878-a6fa-4155-ba85-f98f491d4f33}"):
 			kind = "phone"
-		case strings.Contains(lowerType, "network") || strings.Contains(strings.ToLower(it.Path), "network shortcuts"):
+			if strings.TrimSpace(it.Type) == "" {
+				it.Type = "Portable Device (MTP)"
+			}
+		case strings.Contains(lowerType, "network") || strings.Contains(lowerPath, "network shortcuts"):
 			kind = "network"
 		}
 		openLocal := false
@@ -152,13 +171,48 @@ func (a *App) ListShellDevices() []ShellDevice {
 }
 
 // ListShellFolder browses inside an MTP/WPD phone or virtual Shell folder path.
+// Uses direct Namespace resolution first and falls back to walking from This PC (Namespace(17))
+// via GetFolder, which is required for MTP/WPD USB GUID paths and nested phone subfolders.
 func (a *App) ListShellFolder(shellPath string) ([]scanner.DirItem, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	parent := a.bgCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 
 	// Safely escape single quotes for PowerShell single-quoted string literal.
 	escaped := strings.ReplaceAll(shellPath, "'", "''")
-	script := fmt.Sprintf(`$sh = New-Object -ComObject Shell.Application; $f = $sh.Namespace('%s'); if ($null -eq $f) { exit 2 }; $f.Items() | ForEach-Object { [PSCustomObject]@{ Name=[string]$_.Name; Path=[string]$_.Path; IsDir=[bool]$_.IsFolder; Size=[int64]$_.Size; Type=[string]$_.Type } } | ConvertTo-Json -Compress`, escaped)
+	script := fmt.Sprintf(`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$target = '%s'
+$sh = New-Object -ComObject Shell.Application
+$f = $sh.Namespace($target)
+if ($null -eq $f) {
+  $cur = $sh.Namespace(17)
+  for ($depth = 0; $depth -lt 24 -and $null -ne $cur; $depth++) {
+    $matched = $null
+    foreach ($it in @($cur.Items())) {
+      $p = [string]$it.Path
+      if ([string]::Equals($p, $target, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $f = $it.GetFolder
+        break
+      }
+      if ($p.Length -gt 0 -and $target.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($null -eq $matched -or $p.Length -gt ([string]$matched.Path).Length) {
+          $matched = $it
+        }
+      }
+    }
+    if ($null -ne $f -or $null -eq $matched) { break }
+    $cur = $matched.GetFolder
+  }
+}
+if ($null -eq $f) { exit 2 }
+@($f.Items()) | ForEach-Object {
+  $sz = 0
+  try { $sz = [int64]$_.Size } catch { $sz = 0 }
+  [PSCustomObject]@{ Name=[string]$_.Name; Path=[string]$_.Path; IsDir=[bool]$_.IsFolder; Size=$sz; Type=[string]$_.Type }
+} | ConvertTo-Json -Compress`, escaped)
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	raw, err := cmd.Output()
@@ -255,6 +309,9 @@ func (a *App) OpenNativeProperties(path string) error {
 // OpenTerminal opens Windows Terminal (falling back to cmd.exe) in the given directory.
 func (a *App) OpenTerminal(dir string) error {
 	clean := filepath.Clean(dir)
+	if blocked, reason := cleaner.IsAdminOnlyPath(clean); blocked && !a.isElevated() {
+		return fmt.Errorf("ADMIN_REQUIRED: Administrator permission is required to open terminal in %s", reason)
+	}
 	if wt, err := exec.LookPath("wt.exe"); err == nil {
 		return exec.Command(wt, "-d", clean).Start()
 	}
@@ -333,6 +390,9 @@ func (a *App) ComputeFileHash(path string) (string, error) {
 // ReadTextFile safely loads a UTF-8 text/code file (up to 2 MB) for inline Edit mode.
 func (a *App) ReadTextFile(path string) (TextFileContent, error) {
 	clean := filepath.Clean(path)
+	if blocked, reason := cleaner.IsAdminOnlyPath(clean); blocked && !a.isElevated() {
+		return TextFileContent{}, fmt.Errorf("ADMIN_REQUIRED: Administrator permission is required to open %s", reason)
+	}
 	fi, err := os.Stat(clean)
 	if err != nil {
 		return TextFileContent{}, err
@@ -365,7 +425,7 @@ func (a *App) ReadTextFile(path string) (TextFileContent, error) {
 // WriteTextFile saves edited text back to disk atomically (temp file + rename).
 func (a *App) WriteTextFile(path, content string) error {
 	clean := filepath.Clean(path)
-	if blocked, reason := cleaner.IsProtectedPath(clean); blocked {
+	if blocked, reason := cleaner.IsInteractiveProtectedPath(clean); blocked {
 		return fmt.Errorf("refusing to modify protected %s", reason)
 	}
 	mode := os.FileMode(0o644)

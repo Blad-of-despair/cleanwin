@@ -126,7 +126,7 @@ func TestIsProtectedPathBlocksSystemAndUserRoots(t *testing.T) {
 		)
 	}
 	for _, p := range cases {
-		if blocked, reason := isProtectedPath(p); !blocked {
+		if blocked, reason := IsProtectedPath(p); !blocked {
 			t.Errorf("expected %q to be protected, but it was allowed", p)
 		} else if reason == "" {
 			t.Errorf("expected non-empty reason for protected path %q", p)
@@ -140,8 +140,41 @@ func TestIsProtectedPathBlocksSystemAndUserRoots(t *testing.T) {
 	}
 	allowed = append(allowed, `C:\Program Files\nodejs\node_modules\@scope\.pkg-12345678`)
 	for _, p := range allowed {
-		if blocked, reason := isProtectedPath(p); blocked {
+		if blocked, reason := IsProtectedPath(p); blocked {
 			t.Errorf("expected %q to be allowed, got blocked: %s", p, reason)
+		}
+	}
+}
+
+func TestIsInteractiveProtectedPathAllowsPersonalFiles(t *testing.T) {
+	up := os.Getenv("USERPROFILE")
+	if up == "" {
+		t.Skip("USERPROFILE not set")
+	}
+	// Exact personal folder roots and system paths remain blocked.
+	mustBlock := []string{
+		`C:\`,
+		`E:\`,
+		`C:\Windows\System32`,
+		filepath.Join(up, "Downloads"),
+		filepath.Join(up, "Documents"),
+		filepath.Join(up, "Desktop"),
+	}
+	for _, p := range mustBlock {
+		if blocked, _ := IsInteractiveProtectedPath(p); !blocked {
+			t.Errorf("expected interactive mode to block %q", p)
+		}
+	}
+	// Individual files/subfolders inside personal folders must be allowed for explicit user Delete/Rename/Save.
+	mustAllow := []string{
+		filepath.Join(up, "Downloads", "sample.zip"),
+		filepath.Join(up, "Documents", "Notes", "draft.md"),
+		filepath.Join(up, "Desktop", "temp.txt"),
+		filepath.Join(up, "Pictures", "photo.jpg"),
+	}
+	for _, p := range mustAllow {
+		if blocked, reason := IsInteractiveProtectedPath(p); blocked {
+			t.Errorf("expected interactive mode to allow %q, got blocked: %s", p, reason)
 		}
 	}
 }

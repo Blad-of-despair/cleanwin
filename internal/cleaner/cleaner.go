@@ -209,7 +209,7 @@ func verifyTargetSafety(target, allowedRoot string) error {
 	if filepath.Dir(cleanTarget) == cleanTarget {
 		return fmt.Errorf("refusing to clean drive root %s", cleanTarget)
 	}
-	if blocked, reason := isProtectedPath(cleanTarget); blocked {
+	if blocked, reason := IsProtectedPath(cleanTarget); blocked {
 		return fmt.Errorf("refusing protected %s (%s)", reason, cleanTarget)
 	}
 

@@ -31,11 +31,16 @@ func transferRobocopy(ctx context.Context, absSrc, absDst string, srcInfo os.Fil
 	}
 
 	// Build robocopy arguments tuned for peak speed (minimal stdout pipe overhead).
+	// On USB/FAT32 (workers <= 1), run strictly sequentially without /MT to avoid flash-controller thrashing.
 	args := []string{
 		absSrc,
 		absDst,
 		"/E",
-		fmt.Sprintf("/MT:%d", workers),
+	}
+	if workers > 1 {
+		args = append(args, fmt.Sprintf("/MT:%d", workers))
+	}
+	args = append(args,
 		"/R:1",
 		"/W:1",
 		"/NFL",
@@ -43,7 +48,7 @@ func transferRobocopy(ctx context.Context, absSrc, absDst string, srcInfo os.Fil
 		"/NJH",
 		"/NJS",
 		"/NP",
-	}
+	)
 	if opts.Move {
 		args = append(args, "/MOVE")
 	}

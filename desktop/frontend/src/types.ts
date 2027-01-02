@@ -258,3 +258,5 @@ export interface TabState {
   history: { view: ViewKind; path: string; searchQuery?: string; searchRoot?: string }[];
   historyIdx: number;
 }
+
+export type ViewMode = 'xl' | 'lg' | 'md' | 'sm' | 'list' | 'details' | 'tiles';

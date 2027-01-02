@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DirItem, SearchHit } from '../types';
 import { fileTypeLabel, formatBytes, formatDate, parentDirOf } from '../format';
 import { FileGlyph, FolderIcon } from '../icons';
@@ -38,6 +38,15 @@ export const FolderTable: React.FC<FolderTableProps> = ({
   const bodyRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(520);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    setViewportH(el.clientHeight || 520);
+    const ro = new ResizeObserver(() => setViewportH(el.clientHeight || 520));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const [dropTarget, setDropTarget] = useState('');
 
   const sorted = useMemo(() => {
@@ -102,6 +111,7 @@ export const FolderTable: React.FC<FolderTableProps> = ({
               <div
                 key={item.path}
                 draggable={!readOnly}
+                data-drop-path={item.is_dir ? item.path : undefined}
                 className={`vrow cols-folder${isSel ? ' selected' : ''}${item.hidden ? ' hidden-item' : ''}${isDrop ? ' drop-target' : ''}`}
                 style={{ top: idx * ROW_HEIGHT }}
                 onClick={(e) => onSelect(item.path, e.ctrlKey || e.metaKey)}

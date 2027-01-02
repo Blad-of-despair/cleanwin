@@ -109,9 +109,30 @@ type DeleteResult struct {
 	Errors  map[string]string `json:"errors,omitempty"`
 }
 
-// App holds shared caches and active job cancellation handles for the Wails desktop UI.
+// AdminCheckResult reports whether a path requires elevation.
+type AdminCheckResult struct {
+	Required bool   `json:"required"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// App holds shared caches, background monitors, and active job cancellation handles for the Wails desktop UI.
 type App struct {
-	ctx context.Context
+	ctx      context.Context
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+
+	cacheMu       sync.RWMutex
+	drivesCache   []DriveInfo
+	drivesLoaded  bool
+	devicesCache  []ShellDevice
+	devicesLoaded bool
+	bloatCache    *QuickBloatSummary
+	lastDriveMask uint32
+
+	refreshDrivesCh chan bool
+
+	txVolMu      sync.Mutex
+	activeTxVols map[string]int
 
 	mu           sync.Mutex
 	trees        map[string]*scanner.Tree // lowercase root -> cached in-memory tree
@@ -124,14 +145,175 @@ type App struct {
 // NewApp creates the Wails application controller.
 func NewApp() *App {
 	return &App{
-		trees:        make(map[string]*scanner.Tree),
-		indexing:     make(map[string]bool),
-		transferCanc: make(map[string]context.CancelFunc),
+		trees:           make(map[string]*scanner.Tree),
+		indexing:        make(map[string]bool),
+		transferCanc:    make(map[string]context.CancelFunc),
+		activeTxVols:    make(map[string]int),
+		refreshDrivesCh: make(chan bool, 4),
 	}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.bgCtx, a.bgCancel = context.WithCancel(ctx)
+	go a.backgroundMonitor()
+}
+
+func (a *App) shutdown(_ context.Context) {
+	if a.bgCancel != nil {
+		a.bgCancel()
+	}
+}
+
+func volumeKey(path string) string {
+	vol := filepath.VolumeName(filepath.Clean(path))
+	return strings.ToLower(vol)
+}
+
+func (a *App) markVolumeBusy(path string, delta int) {
+	k := volumeKey(path)
+	if k == "" {
+		return
+	}
+	a.txVolMu.Lock()
+	next := a.activeTxVols[k] + delta
+	if next <= 0 {
+		delete(a.activeTxVols, k)
+	} else {
+		a.activeTxVols[k] = next
+	}
+	a.txVolMu.Unlock()
+}
+
+func (a *App) isVolumeBusy(path string) bool {
+	k := volumeKey(path)
+	if k == "" {
+		return false
+	}
+	a.txVolMu.Lock()
+	busy := a.activeTxVols[k] > 0
+	a.txVolMu.Unlock()
+	return busy
+}
+
+func (a *App) backgroundMonitor() {
+	// 1. Fast drive snapshot first so This PC paints immediately.
+	mask, drives := a.fetchDrives()
+	a.cacheMu.Lock()
+	a.lastDriveMask = mask
+	a.drivesCache = drives
+	a.drivesLoaded = true
+	a.cacheMu.Unlock()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "drives:updated", drives)
+	}
+
+	// 2. Warm portable/MTP devices asynchronously without blocking drives or UI.
+	go a.refreshShellDevicesAsync()
+
+	// 3. Warm quick bloat summary asynchronously off the UI critical path.
+	go func() {
+		if a.bgCtx.Err() != nil {
+			return
+		}
+		if summary, err := a.ScanQuickBloat(); err == nil {
+			a.cacheMu.Lock()
+			a.bloatCache = &summary
+			a.cacheMu.Unlock()
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "bloat:updated", summary)
+			}
+		}
+	}()
+
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	tickCount := 0
+	for {
+		select {
+		case <-a.bgCtx.Done():
+			return
+		case includeDevices := <-a.refreshDrivesCh:
+			m, d := a.fetchDrives()
+			a.cacheMu.Lock()
+			a.lastDriveMask = m
+			a.drivesCache = d
+			a.drivesLoaded = true
+			a.cacheMu.Unlock()
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "drives:updated", d)
+			}
+			if includeDevices {
+				go a.refreshShellDevicesAsync()
+			}
+		case <-ticker.C:
+			tickCount++
+			curMask, err := windows.GetLogicalDrives()
+			if err != nil {
+				continue
+			}
+			a.cacheMu.RLock()
+			prevMask := a.lastDriveMask
+			a.cacheMu.RUnlock()
+
+			// Instant hot-plug detection via bitmask (zero disk I/O when unchanged).
+			if curMask != prevMask {
+				m, d := a.fetchDrives()
+				a.cacheMu.Lock()
+				a.lastDriveMask = m
+				a.drivesCache = d
+				a.drivesLoaded = true
+				a.cacheMu.Unlock()
+				if a.ctx != nil {
+					runtime.EventsEmit(a.ctx, "drives:updated", d)
+				}
+				go a.refreshShellDevicesAsync()
+				continue
+			}
+
+			// Gentle free-space refresh every 30s (never spawns PowerShell).
+			if tickCount%6 == 0 {
+				m, d := a.fetchDrives()
+				a.cacheMu.Lock()
+				a.lastDriveMask = m
+				a.drivesCache = d
+				a.drivesLoaded = true
+				a.cacheMu.Unlock()
+				if a.ctx != nil {
+					runtime.EventsEmit(a.ctx, "drives:updated", d)
+				}
+			}
+		}
+	}
+}
+
+func (a *App) refreshShellDevicesAsync() {
+	if a.bgCtx != nil && a.bgCtx.Err() != nil {
+		return
+	}
+	devs := a.fetchShellDevices(a.bgCtx)
+	a.cacheMu.Lock()
+	a.devicesCache = devs
+	a.devicesLoaded = true
+	a.cacheMu.Unlock()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "devices:updated", devs)
+	}
+}
+
+// RefreshDrives triggers a non-blocking background refresh of drives (and optionally MTP devices).
+func (a *App) RefreshDrives(includeDevices bool) {
+	select {
+	case a.refreshDrivesCh <- includeDevices:
+	default:
+	}
+}
+
+// GetCachedQuickBloat returns the last background-computed quick bloat summary without rescanning.
+func (a *App) GetCachedQuickBloat() *QuickBloatSummary {
+	a.cacheMu.RLock()
+	defer a.cacheMu.RUnlock()
+	return a.bloatCache
 }
 
 // --- Window chrome controls (frameless Windows 11 title bar) ---
@@ -207,10 +389,28 @@ func windowsPrefersDark() bool {
 	return v == 0
 }
 
+// ListDrives returns the cached drive snapshot immediately so the UI never blocks on slow media.
 func (a *App) ListDrives() []DriveInfo {
+	a.cacheMu.RLock()
+	cached := a.drivesCache
+	ready := a.drivesLoaded
+	a.cacheMu.RUnlock()
+	if ready {
+		return cached
+	}
+	mask, drives := a.fetchDrives()
+	a.cacheMu.Lock()
+	a.lastDriveMask = mask
+	a.drivesCache = drives
+	a.drivesLoaded = true
+	a.cacheMu.Unlock()
+	return drives
+}
+
+func (a *App) fetchDrives() (uint32, []DriveInfo) {
 	mask, err := windows.GetLogicalDrives()
 	if err != nil {
-		return nil
+		return 0, nil
 	}
 	var out []DriveInfo
 	for i := 0; i < 26; i++ {
@@ -239,28 +439,47 @@ func (a *App) ListDrives() []DriveInfo {
 			typeName = "RAM Disk"
 		}
 
+		// Skip blocking volume/space queries on drives currently saturated by a transfer.
+		busy := a.isVolumeBusy(root)
 		var volName [256]uint16
 		var fsName [64]uint16
 		label := typeName
 		fs := ""
-		if err := windows.GetVolumeInformation(rootPtr, &volName[0], uint32(len(volName)), nil, nil, nil, &fsName[0], uint32(len(fsName))); err == nil {
-			if n := strings.TrimSpace(syscall.UTF16ToString(volName[:])); n != "" {
-				label = n
-			}
-			fs = strings.TrimSpace(syscall.UTF16ToString(fsName[:]))
-		}
-
-		var freeAvail, total, totalFree uint64
-		spaceErr := windows.GetDiskFreeSpaceEx(rootPtr, &freeAvail, &total, &totalFree)
-		var used uint64
+		var freeAvail, total, totalFree, used uint64
 		var pct float64
-		if spaceErr == nil && total > 0 {
-			used = total - freeAvail
-			pct = float64(used) * 100 / float64(total)
-		} else if dt == windows.DRIVE_REMOTE {
-			typeName = "Disconnected Network Drive"
-			if unc := remoteUNCForDrive(letter); unc != "" {
-				label = unc
+
+		if busy {
+			// Reuse previous cached metadata for the busy drive so USB transfers stay uninterrupted.
+			a.cacheMu.RLock()
+			for _, prev := range a.drivesCache {
+				if strings.EqualFold(prev.Root, root) {
+					label = prev.Label
+					fs = prev.FileSystem
+					typeName = prev.DriveType
+					total = prev.TotalBytes
+					freeAvail = prev.FreeBytes
+					used = prev.UsedBytes
+					pct = prev.UsedPct
+					break
+				}
+			}
+			a.cacheMu.RUnlock()
+		} else {
+			if err := windows.GetVolumeInformation(rootPtr, &volName[0], uint32(len(volName)), nil, nil, nil, &fsName[0], uint32(len(fsName))); err == nil {
+				if n := strings.TrimSpace(syscall.UTF16ToString(volName[:])); n != "" {
+					label = n
+				}
+				fs = strings.TrimSpace(syscall.UTF16ToString(fsName[:]))
+			}
+			spaceErr := windows.GetDiskFreeSpaceEx(rootPtr, &freeAvail, &total, &totalFree)
+			if spaceErr == nil && total > 0 {
+				used = total - freeAvail
+				pct = float64(used) * 100 / float64(total)
+			} else if dt == windows.DRIVE_REMOTE {
+				typeName = "Disconnected Network Drive"
+				if unc := remoteUNCForDrive(letter); unc != "" {
+					label = unc
+				}
 			}
 		}
 
@@ -284,13 +503,44 @@ func (a *App) ListDrives() []DriveInfo {
 		}
 		out = append(out, d)
 	}
-	return out
+	return mask, out
 }
 
 // --- Folder browsing & shell actions ---
 
+func (a *App) isElevated() bool {
+	return windows.GetCurrentProcessToken().IsElevated()
+}
+
+// RelaunchAsAdmin prompts Windows UAC to restart CleanWin Explorer with Administrator privileges.
+func (a *App) RelaunchAsAdmin() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := shellExecute("runas", exe, ""); err != nil {
+		return err
+	}
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+	return nil
+}
+
+// CheckAdminRequired reports whether path requires Administrator elevation to enter.
+func (a *App) CheckAdminRequired(path string) AdminCheckResult {
+	if a.isElevated() {
+		return AdminCheckResult{Required: false}
+	}
+	req, reason := cleaner.IsAdminOnlyPath(filepath.Clean(path))
+	return AdminCheckResult{Required: req, Reason: reason}
+}
+
 func (a *App) ListDir(path string) ([]scanner.DirItem, error) {
 	clean := filepath.Clean(path)
+	if blocked, reason := cleaner.IsAdminOnlyPath(clean); blocked && !a.isElevated() {
+		return nil, fmt.Errorf("ADMIN_REQUIRED: Administrator permission is required to open %s (%s)", reason, clean)
+	}
 	items, err := scanner.ListDirImmediate(clean)
 	if err != nil {
 		return nil, err
@@ -305,7 +555,11 @@ func (a *App) ListDir(path string) ([]scanner.DirItem, error) {
 }
 
 func (a *App) OpenPath(path string) error {
-	return shellExecute("open", path, "")
+	clean := filepath.Clean(path)
+	if blocked, reason := cleaner.IsAdminOnlyPath(clean); blocked && !a.isElevated() {
+		return fmt.Errorf("ADMIN_REQUIRED: Administrator permission is required to open %s (%s)", reason, clean)
+	}
+	return shellExecute("open", clean, "")
 }
 
 func (a *App) RevealInExplorer(path string) error {
@@ -336,6 +590,9 @@ func (a *App) CreateFolder(parent, name string) (string, error) {
 		return "", fmt.Errorf("invalid folder name %q", name)
 	}
 	target := filepath.Join(filepath.Clean(parent), name)
+	if blocked, reason := cleaner.IsAdminOnlyPath(target); blocked && !a.isElevated() {
+		return "", fmt.Errorf("ADMIN_REQUIRED: Administrator permission is required to modify %s", reason)
+	}
 	if err := os.Mkdir(target, 0o755); err != nil {
 		return "", err
 	}
@@ -348,10 +605,11 @@ func (a *App) RenameItem(oldPath, newName string) (string, error) {
 		return "", fmt.Errorf("invalid name %q", newName)
 	}
 	cleanOld := filepath.Clean(oldPath)
-	if blocked, reason := cleaner.IsProtectedPath(cleanOld); blocked {
+	if blocked, reason := cleaner.IsInteractiveProtectedPath(cleanOld); blocked {
 		return "", fmt.Errorf("refusing to rename protected %s", reason)
 	}
 	newPath := filepath.Join(filepath.Dir(cleanOld), newName)
+	invalidateThumbPrefix(cleanOld)
 	if err := os.Rename(cleanOld, newPath); err != nil {
 		return "", err
 	}
@@ -362,15 +620,22 @@ func (a *App) DeleteItems(paths []string, permanent bool) DeleteResult {
 	res := DeleteResult{Errors: map[string]string{}}
 	for _, raw := range paths {
 		p := filepath.Clean(raw)
-		if blocked, reason := cleaner.IsProtectedPath(p); blocked {
+		if blocked, reason := cleaner.IsInteractiveProtectedPath(p); blocked {
 			res.Errors[p] = "protected: " + reason
 			continue
 		}
-		var err error
-		if permanent {
-			err = os.RemoveAll(p)
-		} else {
-			err = cleaner.MoveToRecycleBin(p)
+		invalidateThumbPrefix(p)
+		doDelete := func() error {
+			if permanent {
+				return os.RemoveAll(p)
+			}
+			return cleaner.MoveToRecycleBin(p)
+		}
+		err := doDelete()
+		// Retry once briefly in case a shell thumbnail/preview handler was still releasing the handle.
+		if err != nil {
+			time.Sleep(150 * time.Millisecond)
+			err = doDelete()
 		}
 		if err != nil {
 			res.Errors[p] = err.Error()
@@ -550,11 +815,16 @@ func (a *App) StartTransfer(req TransferReq) ([]string, error) {
 		ids = append(ids, id)
 
 		label := filepath.Base(src)
+		a.markVolumeBusy(src, 1)
+		a.markVolumeBusy(dst, 1)
 		go func(txID, s, d, lbl string, c context.Context) {
 			defer func() {
+				a.markVolumeBusy(s, -1)
+				a.markVolumeBusy(d, -1)
 				a.mu.Lock()
 				delete(a.transferCanc, txID)
 				a.mu.Unlock()
+				a.RefreshDrives(false)
 			}()
 			rep, err := fileops.Transfer(c, s, d, fileops.TransferOptions{
 				Engine:       req.Engine,
