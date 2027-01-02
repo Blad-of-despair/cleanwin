@@ -1630,6 +1630,95 @@ select:focus-visible {
   color: var(--text-tertiary);
 }
 
+/* Shimmer / Skeleton Loaders (instant paint with zero artificial delay) */
+@keyframes cleanwin-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skel-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+
+.skel-block {
+  border-radius: var(--radius-xs);
+  background: linear-gradient(
+    90deg,
+    var(--drive-bar-bg) 25%,
+    var(--bg-card-hover) 50%,
+    var(--drive-bar-bg) 75%
+  );
+  background-size: 200% 100%;
+  animation: cleanwin-shimmer 1.25s ease-in-out infinite;
+}
+
+.skel-row {
+  height: 30px;
+  margin: 6px 14px;
+  border-radius: var(--radius-sm);
+}
+
+.search-header-bar {
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.scope-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  margin-left: 8px;
+}
+
+.index-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.index-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  border: 2px solid var(--border-subtle);
+  border-top-color: var(--accent);
+  animation: cleanwin-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes cleanwin-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

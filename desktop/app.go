@@ -57,9 +57,22 @@ type DriveInfo struct {
 	FreeBytes    uint64 `json:"free_bytes"`
 	UsedBytes    uint64 `json:"used_bytes"`
 	UsedPct      float64 `json:"used_pct"`
-	Indexed      bool   `json:"indexed"`
-	IndexFiles   uint64 `json:"index_files"`
-	IndexBuiltAt string `json:"index_built_at,omitempty"`
+	Indexed         bool   `json:"indexed"`
+	IndexFiles      uint64 `json:"index_files"`
+	IndexBuiltAt    string `json:"index_built_at,omitempty"`
+	SmartIndexed    bool   `json:"smart_indexed"`
+	SmartIndexScope string `json:"smart_index_scope,omitempty"`
+	SmartIndexFiles uint64 `json:"smart_index_files,omitempty"`
+}
+
+// DesktopSearchResult extends SearchResult with index scope and smart refresh metadata.
+type DesktopSearchResult struct {
+	fileops.SearchResult
+	IndexScope     string `json:"index_scope"` // "full", "smart", "personal", "full+smart", "full+personal", "live", "none"
+	HasFullIndex   bool   `json:"has_full_index"`
+	IsOSDrive      bool   `json:"is_os_drive"`
+	LiveMatches    int    `json:"live_matches,omitempty"`
+	CanAutoRefresh bool   `json:"can_auto_refresh"`
 }
 
 // QuickBloatSummary bundles rule findings and totals for the Clean Up view.
@@ -134,22 +147,29 @@ type App struct {
 	txVolMu      sync.Mutex
 	activeTxVols map[string]int
 
-	mu           sync.Mutex
-	trees        map[string]*scanner.Tree // lowercase root -> cached in-memory tree
-	indexing     map[string]bool
-	transferSeq  int
-	transferCanc map[string]context.CancelFunc
-	maximized    bool
+	mu               sync.Mutex
+	trees            map[string]*scanner.Tree // lowercase root -> cached full in-memory tree
+	indexing         map[string]bool
+	smartLastAttempt map[string]time.Time
+	indexCancelMu    sync.Mutex
+	indexCancel      context.CancelFunc
+	smartMu          sync.RWMutex
+	smartIndexes     map[string]*smartIndex // lowercase root -> lightweight startup search index
+	transferSeq      int
+	transferCanc     map[string]context.CancelFunc
+	maximized        bool
 }
 
 // NewApp creates the Wails application controller.
 func NewApp() *App {
 	return &App{
-		trees:           make(map[string]*scanner.Tree),
-		indexing:        make(map[string]bool),
-		transferCanc:    make(map[string]context.CancelFunc),
-		activeTxVols:    make(map[string]int),
-		refreshDrivesCh: make(chan bool, 4),
+		trees:            make(map[string]*scanner.Tree),
+		indexing:         make(map[string]bool),
+		smartLastAttempt: make(map[string]time.Time),
+		smartIndexes:     make(map[string]*smartIndex),
+		transferCanc:     make(map[string]context.CancelFunc),
+		activeTxVols:     make(map[string]int),
+		refreshDrivesCh:  make(chan bool, 4),
 	}
 }
 
@@ -211,7 +231,10 @@ func (a *App) backgroundMonitor() {
 	// 2. Warm portable/MTP devices asynchronously without blocking drives or UI.
 	go a.refreshShellDevicesAsync()
 
-	// 3. Warm quick bloat summary asynchronously off the UI critical path.
+	// 3. Smart startup indexing (OS personal folders + fixed data drives, skipping USB/network).
+	go a.startSmartStartupIndexing()
+
+	// 4. Warm quick bloat summary asynchronously off the UI critical path.
 	go func() {
 		if a.bgCtx.Err() != nil {
 			return
@@ -501,6 +524,11 @@ func (a *App) fetchDrives() (uint32, []DriveInfo) {
 			d.IndexFiles = meta.Files
 			d.IndexBuiltAt = meta.CreatedAt.Format(time.RFC3339)
 		}
+		if sIdx := a.getSmartIndex(root); sIdx != nil {
+			d.SmartIndexed = true
+			d.SmartIndexScope = sIdx.scope
+			d.SmartIndexFiles = uint64(len(sIdx.entries))
+		}
 		out = append(out, d)
 	}
 	return mask, out
@@ -676,16 +704,20 @@ func (a *App) getOrLoadTree(root string, allowScan bool) (*scanner.Tree, error) 
 	if !allowScan {
 		return nil, fmt.Errorf("no index built yet for %s", absRoot)
 	}
-	return a.scanAndSaveIndex(absRoot)
+	parent := a.bgCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	return a.scanAndSaveIndex(parent, absRoot)
 }
 
-func (a *App) scanAndSaveIndex(absRoot string) (*scanner.Tree, error) {
+func (a *App) scanAndSaveIndex(ctx context.Context, absRoot string) (*scanner.Tree, error) {
 	key := strings.ToLower(filepath.Clean(absRoot))
 	sc, err := scanner.New("auto", absRoot)
 	if err != nil {
 		return nil, err
 	}
-	tree, err := sc.Scan(a.ctx, absRoot, scanner.ScanOptions{}, func(st scanner.ScanStats) {
+	tree, err := sc.Scan(ctx, absRoot, scanner.ScanOptions{}, func(st scanner.ScanStats) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "index:progress", map[string]any{
 				"root":    absRoot,
@@ -693,12 +725,13 @@ func (a *App) scanAndSaveIndex(absRoot string) (*scanner.Tree, error) {
 				"dirs":    st.Dirs,
 				"bytes":   st.TotalBytes,
 				"elapsed": st.Elapsed.Milliseconds(),
+				"scope":   "full",
 			})
 		}
 	})
-	if err != nil && sc.Name() == "ntfs-mft" {
+	if err != nil && sc.Name() == "ntfs-mft" && ctx.Err() == nil {
 		sc = &scanner.WalkScanner{}
-		tree, err = sc.Scan(a.ctx, absRoot, scanner.ScanOptions{}, func(st scanner.ScanStats) {
+		tree, err = sc.Scan(ctx, absRoot, scanner.ScanOptions{}, func(st scanner.ScanStats) {
 			if a.ctx != nil {
 				runtime.EventsEmit(a.ctx, "index:progress", map[string]any{
 					"root":    absRoot,
@@ -706,6 +739,7 @@ func (a *App) scanAndSaveIndex(absRoot string) (*scanner.Tree, error) {
 					"dirs":    st.Dirs,
 					"bytes":   st.TotalBytes,
 					"elapsed": st.Elapsed.Milliseconds(),
+					"scope":   "full",
 				})
 			}
 		})
@@ -737,24 +771,42 @@ func (a *App) BuildIndex(root string) (string, error) {
 	a.mu.Unlock()
 
 	go func() {
+		parent := a.bgCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithCancel(parent)
+		a.setIndexCancel(cancel)
 		defer func() {
+			cancel()
+			a.clearIndexCancel()
 			a.mu.Lock()
 			delete(a.indexing, key)
 			a.mu.Unlock()
 		}()
-		tree, err := a.scanAndSaveIndex(absRoot)
+		tree, err := a.scanAndSaveIndex(ctx, absRoot)
 		if a.ctx == nil {
+			return
+		}
+		if ctx.Err() == context.Canceled {
+			runtime.EventsEmit(a.ctx, "index:done", map[string]any{
+				"root":      absRoot,
+				"scope":     "full",
+				"cancelled": true,
+			})
 			return
 		}
 		if err != nil {
 			runtime.EventsEmit(a.ctx, "index:done", map[string]any{
 				"root":  absRoot,
+				"scope": "full",
 				"error": err.Error(),
 			})
 			return
 		}
 		runtime.EventsEmit(a.ctx, "index:done", map[string]any{
 			"root":    absRoot,
+			"scope":   "full",
 			"files":   tree.Stats.Files,
 			"dirs":    tree.Stats.Dirs,
 			"bytes":   tree.Stats.TotalBytes,
@@ -764,23 +816,109 @@ func (a *App) BuildIndex(root string) (string, error) {
 	return "started", nil
 }
 
-func (a *App) SearchDrive(query, root, ext, kind string, limit int) (fileops.SearchResult, error) {
+func (a *App) SearchDrive(query, root, ext, kind, liveDir string, limit int) (DesktopSearchResult, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	tree, err := a.getOrLoadTree(root, false)
-	if err != nil {
-		return fileops.SearchResult{}, err
-	}
 	start := time.Now()
-	res := fileops.Search(tree, fileops.SearchOptions{
-		Query:      query,
-		Extension:  ext,
-		TypeFilter: kind,
-		Limit:      limit,
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		absRoot = filepath.Clean(root)
+	}
+	if !strings.HasSuffix(absRoot, `\`) && len(absRoot) == 2 && absRoot[1] == ':' {
+		absRoot += `\`
+	}
+
+	seen := make(map[string]bool)
+	merged := make([]fileops.SearchHit, 0)
+	total := 0
+	liveCount := 0
+
+	addHit := func(h fileops.SearchHit, isLive bool) {
+		k := strings.ToLower(h.Path)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		merged = append(merged, h)
+		total++
+		if isLive {
+			liveCount++
+		}
+	}
+
+	// 1. Instant live check in the currently open folder (~1 ms) so brand-new files show up immediately.
+	if liveDir != "" && strings.EqualFold(filepath.VolumeName(liveDir), filepath.VolumeName(absRoot)) {
+		for _, h := range searchLiveDir(liveDir, query, ext, kind) {
+			addHit(h, true)
+		}
+	}
+
+	// 2. Full index (if previously built on disk or loaded in RAM).
+	hasFull := false
+	if tree, tErr := a.getOrLoadTree(absRoot, false); tErr == nil {
+		hasFull = true
+		fullRes := fileops.Search(tree, fileops.SearchOptions{
+			Query:      query,
+			Extension:  ext,
+			TypeFilter: kind,
+			Limit:      limit,
+		})
+		for _, h := range fullRes.Hits {
+			addHit(h, false)
+		}
+	}
+
+	// 3. Lightweight startup smart index (personal folders on C:, data drives like D:).
+	sIdx := a.getSmartIndex(absRoot)
+	if sIdx != nil {
+		sHits, _ := searchSmartEntries(sIdx, query, ext, kind)
+		for _, h := range sHits {
+			addHit(h, false)
+		}
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].Size != merged[j].Size {
+			return merged[i].Size > merged[j].Size
+		}
+		return strings.ToLower(merged[i].Path) < strings.ToLower(merged[j].Path)
 	})
-	res.SearchMs = float64(time.Since(start).Microseconds()) / 1000.0
-	return res, nil
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+
+	scope := "none"
+	switch {
+	case hasFull && sIdx != nil:
+		scope = "full+" + sIdx.scope
+	case hasFull:
+		scope = "full"
+	case sIdx != nil:
+		scope = sIdx.scope
+	case liveCount > 0:
+		scope = "live"
+	}
+
+	canAuto := false
+	if total == 0 {
+		canAuto, _ = a.canAutoRefreshSmart(absRoot)
+	}
+
+	return DesktopSearchResult{
+		SearchResult: fileops.SearchResult{
+			Root:         absRoot,
+			Query:        query,
+			TotalMatches: total,
+			SearchMs:     float64(time.Since(start).Microseconds()) / 1000.0,
+			Hits:         merged,
+		},
+		IndexScope:     scope,
+		HasFullIndex:   hasFull,
+		IsOSDrive:      isOSDriveRoot(absRoot),
+		LiveMatches:    liveCount,
+		CanAutoRefresh: canAuto,
+	}, nil
 }
 
 // --- Multi-threaded file transfers ---

@@ -24,6 +24,9 @@ export interface DriveInfo {
   indexed: boolean;
   index_files: number;
   index_built_at?: string;
+  smart_indexed?: boolean;
+  smart_index_scope?: string;
+  smart_index_files?: number;
 }
 
 export interface DirItem {
@@ -52,6 +55,11 @@ export interface SearchResult {
   total_matches: number;
   search_ms: number;
   hits: SearchHit[];
+  index_scope?: string;
+  has_full_index?: boolean;
+  is_os_drive?: boolean;
+  live_matches?: number;
+  can_auto_refresh?: boolean;
 }
 
 export interface RuleInfo {

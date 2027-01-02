@@ -162,6 +162,7 @@ export const App: React.FC = () => {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [drives, setDrives] = useState<DriveInfo[]>([]);
+  const [drivesLoaded, setDrivesLoaded] = useState(false);
   const [shellDevices, setShellDevices] = useState<ShellDevice[]>([]);
   const [bloat, setBloat] = useState<QuickBloatSummary | null>(null);
 
@@ -173,10 +174,23 @@ export const App: React.FC = () => {
   const [dirError, setDirError] = useState('');
   const [dirLoading, setDirLoading] = useState(false);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
-  const [searchMeta, setSearchMeta] = useState<{ total: number; ms: number; error: string }>({
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchMeta, setSearchMeta] = useState<{
+    total: number;
+    ms: number;
+    error: string;
+    scope: string;
+    hasFull: boolean;
+    isOS: boolean;
+    autoRefreshing: boolean;
+  }>({
     total: 0,
     ms: 0,
     error: '',
+    scope: 'none',
+    hasFull: false,
+    isOS: false,
+    autoRefreshing: false,
   });
   const [searchDraft, setSearchDraft] = useState('');
 
@@ -234,6 +248,7 @@ export const App: React.FC = () => {
   const [modalInput, setModalInput] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const executeSearchRef = useRef<((q: string, root: string, liveDir: string, fromAuto?: boolean) => Promise<void>) | null>(null);
   const txTimersRef = useRef<Map<string, number>>(new Map());
   const folderRefreshTimerRef = useRef<number | null>(null);
   const activeTabRef = useRef(activeTab);
@@ -281,6 +296,8 @@ export const App: React.FC = () => {
         if (initialDrives) setDrives(initialDrives);
       } catch {
         /* ignore */
+      } finally {
+        setDrivesLoaded(true);
       }
       try {
         const cachedBloat = await api.getCachedQuickBloat();
@@ -335,6 +352,7 @@ export const App: React.FC = () => {
     const offs = [
       onEvent<DriveInfo[]>('drives:updated', (list) => {
         setDrives(Array.isArray(list) ? list : []);
+        setDrivesLoaded(true);
       }),
       onEvent<ShellDevice[]>('devices:updated', (list) => {
         setShellDevices(Array.isArray(list) ? list : []);
@@ -378,12 +396,34 @@ export const App: React.FC = () => {
           }, 350);
         }
       }),
-      onEvent<{ root: string; files: number }>('index:progress', (ev) => {
-        setIndexingMsg(`Indexing ${ev.root} (${ev.files.toLocaleString()} files)...`);
+      onEvent<{ root: string; files: number; scope?: string }>('index:progress', (ev) => {
+        const kind =
+          ev.scope === 'personal'
+            ? 'personal folders'
+            : ev.scope === 'smart'
+            ? 'smart index'
+            : 'full index';
+        setIndexingMsg(`Indexing ${ev.root} (${kind}: ${ev.files.toLocaleString()} items)...`);
       }),
-      onEvent<{ root: string; error?: string }>('index:done', (ev) => {
-        setIndexingMsg(ev.error ? `Index failed: ${ev.error}` : '');
+      onEvent<{ root: string; scope?: string; cancelled?: boolean; error?: string }>('index:done', (ev) => {
+        if (ev.error) {
+          setIndexingMsg(`Index failed: ${ev.error}`);
+        } else {
+          setIndexingMsg('');
+        }
+        setSearchMeta((prev) => (prev.autoRefreshing ? { ...prev, autoRefreshing: false } : prev));
         void refreshDrives(false);
+        // Calm auto-re-run: ONLY re-run if still on the exact search tab for this drive.
+        const cur = activeTabRef.current;
+        if (
+          !ev.cancelled &&
+          !ev.error &&
+          cur.view === 'search' &&
+          cur.searchQuery &&
+          cur.searchRoot.toLowerCase() === ev.root.toLowerCase()
+        ) {
+          void executeSearchRef.current?.(cur.searchQuery, cur.searchRoot, '', true);
+        }
       }),
     ];
     return () => offs.forEach((off) => off());
@@ -490,25 +530,56 @@ export const App: React.FC = () => {
     else navigate('folder', p);
   };
 
-  const runSearch = async (query: string) => {
+  const executeSearch = useCallback(async (query: string, root: string, liveDir: string, fromAuto = false) => {
     const q = query.trim();
-    const root = activeTab.view === 'folder' ? driveRootOf(activeTab.path) : activeTab.searchRoot || 'C:\\';
     if (!q) return;
-    navigate('search', root, q, root);
-    setSearchHits([]);
-    setSearchMeta({ total: 0, ms: 0, error: '' });
+    setSearchLoading(true);
+    setSearchMeta((prev) => ({ ...prev, error: '', autoRefreshing: fromAuto ? false : prev.autoRefreshing }));
     try {
-      const res = await api.searchDrive(q, root, '', '', 300);
-      setSearchHits(Array.isArray(res?.hits) ? res.hits : []);
+      const res = await api.searchDrive(q, root, '', '', liveDir, 300);
+      const hits = Array.isArray(res?.hits) ? res.hits : [];
+      const total = typeof res?.total_matches === 'number' ? res.total_matches : 0;
+      const ms = typeof res?.search_ms === 'number' ? res.search_ms : 0;
+      const shouldAuto = !fromAuto && total === 0 && Boolean(res?.can_auto_refresh);
+      setSearchHits(hits);
       setSearchMeta({
-        total: typeof res?.total_matches === 'number' ? res.total_matches : 0,
-        ms: typeof res?.search_ms === 'number' ? res.search_ms : 0,
+        total,
+        ms,
         error: '',
+        scope: res?.index_scope ?? 'none',
+        hasFull: Boolean(res?.has_full_index),
+        isOS: Boolean(res?.is_os_drive),
+        autoRefreshing: shouldAuto,
       });
+      if (shouldAuto) {
+        void api.refreshSmartIndex(root);
+      }
     } catch (e) {
       setSearchHits([]);
-      setSearchMeta({ total: 0, ms: 0, error: String(e) });
+      setSearchMeta({
+        total: 0,
+        ms: 0,
+        error: String(e),
+        scope: 'none',
+        hasFull: false,
+        isOS: false,
+        autoRefreshing: false,
+      });
+    } finally {
+      setSearchLoading(false);
     }
+  }, []);
+
+  executeSearchRef.current = executeSearch;
+
+  const runSearch = async (query: string) => {
+    const q = query.trim();
+    if (!q) return;
+    const liveDir = activeTab.view === 'folder' ? activeTab.path : '';
+    const root = activeTab.view === 'folder' ? driveRootOf(activeTab.path) : activeTab.searchRoot || 'C:\\';
+    setSearchHits([]);
+    navigate('search', root, q, root);
+    await executeSearch(q, root, liveDir, false);
   };
 
   const addTab = () => {
@@ -1224,9 +1295,20 @@ export const App: React.FC = () => {
             <div className="content-scroll">
               <div className="section-header">
                 <span>Devices and drives</span>
-                <span className="count">({drives.length})</span>
+                <span className="count">{drivesLoaded ? `(${drives.length})` : 'Loading...'}</span>
               </div>
               <div className="drives-grid">
+                {!drivesLoaded && drives.length === 0 &&
+                  [0, 1].map((i) => (
+                    <div className="skel-card" key={`skel-${i}`} aria-hidden="true">
+                      <div className="skel-block" style={{ width: 42, height: 34, flexShrink: 0 }} />
+                      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div className="skel-block" style={{ width: '58%', height: 14 }} />
+                        <div className="skel-block" style={{ width: '100%', height: 6, borderRadius: 999 }} />
+                        <div className="skel-block" style={{ width: '72%', height: 11 }} />
+                      </div>
+                    </div>
+                  ))}
                 {drives.map((d) => {
                   const crit = d.used_pct >= 88;
                   const isNet = d.drive_type.toLowerCase().includes('network');
@@ -1282,7 +1364,9 @@ export const App: React.FC = () => {
                               <span>
                                 {d.indexed
                                   ? `${formatRelativeTime(d.index_built_at)} (${d.index_files.toLocaleString()} files)`
-                                  : 'Not indexed for instant search'}
+                                  : d.smart_indexed
+                                  ? `${d.smart_index_scope === 'personal' ? 'Personal folders' : 'Smart index'} (${(d.smart_index_files ?? 0).toLocaleString()} items)`
+                                  : 'Preparing smart index...'}
                               </span>
                               <button
                                 className="inline-link"
@@ -1291,7 +1375,7 @@ export const App: React.FC = () => {
                                   void api.buildIndex(d.root);
                                 }}
                               >
-                                {d.indexed ? 'Refresh' : 'Index'}
+                                {d.indexed ? 'Refresh' : 'Full index'}
                               </button>
                             </div>
                           </>
@@ -1501,29 +1585,86 @@ export const App: React.FC = () => {
               <div className="empty-state">
                 <h3>Index needed for instant search</h3>
                 <p>{searchMeta.error}</p>
-                <button className="cmd-btn primary" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
-                  Build index for {activeTab.searchRoot}
-                </button>
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+                  <button className="cmd-btn outlined" onClick={() => void api.refreshSmartIndex(activeTab.searchRoot)}>
+                    Quick smart index
+                  </button>
+                  <button className="cmd-btn primary" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
+                    Build full index for {activeTab.searchRoot}
+                  </button>
+                </div>
               </div>
             ) : (
               <>
-                <div style={{ padding: '8px 16px', fontSize: 12, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div className="search-header-bar">
                   <span>
-                    {searchMeta.total.toLocaleString()} matches for <strong>{activeTab.searchQuery}</strong> under {activeTab.searchRoot} ({searchMeta.ms.toFixed(1)} ms)
+                    {searchLoading
+                      ? `Searching "${activeTab.searchQuery}"...`
+                      : `${searchMeta.total.toLocaleString()} matches for `}
+                    {!searchLoading && <strong>{activeTab.searchQuery}</strong>}
+                    {!searchLoading && ` under ${activeTab.searchRoot} (${searchMeta.ms.toFixed(1)} ms)`}
+                    {!searchLoading && searchMeta.scope !== 'none' && (
+                      <span className="scope-pill">
+                        {searchMeta.scope === 'personal'
+                          ? 'Personal folders'
+                          : searchMeta.scope === 'smart'
+                          ? 'Smart index'
+                          : searchMeta.scope === 'full'
+                          ? 'Full index'
+                          : searchMeta.scope === 'live'
+                          ? 'Live folder'
+                          : 'Full + Smart'}
+                      </span>
+                    )}
                   </span>
-                  <button className="inline-link" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
-                    Refresh index
-                  </button>
-                </div>
-                {searchHits.length === 0 ? (
-                  <div className="empty-state">
-                    <h3>No matches in index</h3>
-                    <p>
-                      Nothing matched &ldquo;{activeTab.searchQuery}&rdquo; in the current index for {activeTab.searchRoot}. If this file or folder is new, refresh the index to pick it up.
-                    </p>
-                    <button className="cmd-btn primary" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
-                      Refresh index for {activeTab.searchRoot}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <button className="inline-link" onClick={() => void api.refreshSmartIndex(activeTab.searchRoot)}>
+                      Refresh index
                     </button>
+                    {!searchMeta.hasFull && (
+                      <button className="inline-link" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
+                        {searchMeta.isOS ? 'Search full C:\\' : 'Full index'}
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {(indexingMsg || searchMeta.autoRefreshing) && (
+                  <div className="index-banner">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <span className="index-spinner" aria-hidden="true" />
+                      <span>
+                        {indexingMsg || `Not in saved index — refreshing ${activeTab.searchRoot} in the background...`}
+                      </span>
+                    </span>
+                    <button className="inline-link" onClick={() => void api.cancelIndexing()}>
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                {searchLoading ? (
+                  <div style={{ paddingTop: 8 }} aria-label="Searching">
+                    {[0, 1, 2, 3, 4, 5].map((i) => (
+                      <div className="skel-block skel-row" key={`sr-${i}`} />
+                    ))}
+                  </div>
+                ) : searchHits.length === 0 ? (
+                  <div className="empty-state">
+                    <h3>{searchMeta.autoRefreshing || indexingMsg ? 'Searching for new files...' : 'No matches found'}</h3>
+                    <p>
+                      {searchMeta.autoRefreshing || indexingMsg
+                        ? `Checking ${activeTab.searchRoot} in the background — results will update automatically when done.`
+                        : `Nothing matched "${activeTab.searchQuery}" under ${activeTab.searchRoot}. If this file or folder is new, refresh the index.`}
+                    </p>
+                    <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+                      <button className="cmd-btn primary" onClick={() => void api.refreshSmartIndex(activeTab.searchRoot)}>
+                        Refresh index
+                      </button>
+                      {!searchMeta.hasFull && (
+                        <button className="cmd-btn outlined" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
+                          {searchMeta.isOS ? 'Build full C:\\ index' : 'Build full index'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <SearchTable
@@ -1676,7 +1817,15 @@ export const App: React.FC = () => {
             <span>{drives.length} drives, {shellDevices.length} devices</span>
           )}
           {clipboard && <span>Clipboard: {clipboard.paths.length} ({clipboard.cut ? 'cut' : 'copy'})</span>}
-          {indexingMsg && <span style={{ color: 'var(--accent)' }}>{indexingMsg}</span>}
+          {indexingMsg && (
+            <span style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span className="index-spinner" aria-hidden="true" />
+              <span>{indexingMsg}</span>
+              <button className="inline-link" style={{ fontSize: 11 }} onClick={() => void api.cancelIndexing()}>
+                Cancel
+              </button>
+            </span>
+          )}
         </div>
         <div className="status-right">
           {(activeTab.view === 'folder' || activeTab.view === 'shellfolder') && (

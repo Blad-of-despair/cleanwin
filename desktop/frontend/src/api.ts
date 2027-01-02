@@ -45,7 +45,9 @@ interface WailsAppBridge {
   RenameItem(oldPath: string, newName: string): Promise<string>;
   DeleteItems(paths: string[], permanent: boolean): Promise<{ deleted?: string[]; errors?: Record<string, string> }>;
   BuildIndex(root: string): Promise<string>;
-  SearchDrive(query: string, root: string, ext: string, kind: string, limit: number): Promise<SearchResult>;
+  RefreshSmartIndex(root: string): Promise<string>;
+  CancelIndexing(): Promise<void>;
+  SearchDrive(query: string, root: string, ext: string, kind: string, liveDir: string, limit: number): Promise<SearchResult>;
   StartTransfer(req: TransferReq): Promise<string[]>;
   CancelTransfer(id: string): Promise<void>;
   ScanQuickBloat(): Promise<QuickBloatSummary>;
@@ -106,8 +108,10 @@ export const api = {
   renameItem: (oldPath: string, newName: string) => getApp().RenameItem(oldPath, newName),
   deleteItems: (paths: string[], permanent = false) => getApp().DeleteItems(paths, permanent),
   buildIndex: (root: string) => getApp().BuildIndex(root),
-  searchDrive: (query: string, root: string, ext = '', kind = '', limit = 300) =>
-    getApp().SearchDrive(query, root, ext, kind, limit),
+  refreshSmartIndex: (root: string) => getApp().RefreshSmartIndex(root),
+  cancelIndexing: () => getApp().CancelIndexing(),
+  searchDrive: (query: string, root: string, ext = '', kind = '', liveDir = '', limit = 300) =>
+    getApp().SearchDrive(query, root, ext, kind, liveDir, limit),
   startTransfer: (req: TransferReq) => getApp().StartTransfer(req),
   cancelTransfer: (id: string) => getApp().CancelTransfer(id),
   scanQuickBloat: () => getApp().ScanQuickBloat(),
