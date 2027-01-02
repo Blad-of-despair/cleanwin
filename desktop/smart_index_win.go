@@ -210,6 +210,13 @@ func (a *App) buildSmartIndexSync(parent context.Context, absRoot string, quietO
 	entries := make([]smartEntry, 0, 2048)
 	queue := append([]string(nil), seedDirs...)
 	lastEmit := time.Now()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "index:progress", map[string]any{
+			"root":  cleanRoot,
+			"files": 0,
+			"scope": scope,
+		})
+	}
 
 	// Record seed folders themselves so searching "Downloads" or "Pictures" matches.
 	if isOS {

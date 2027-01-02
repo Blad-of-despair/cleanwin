@@ -531,6 +531,28 @@ export const App: React.FC = () => {
     else navigate('folder', p);
   };
 
+  const triggerIndexRefresh = useCallback(
+    async (root: string, full: boolean) => {
+      try {
+        setIndexingMsg(full ? `Refreshing full index for ${root}...` : `Refreshing index for ${root}...`);
+        const status = full ? await api.buildIndex(root) : await api.refreshSmartIndex(root);
+        if (status === 'already_running') {
+          showSnack(`Indexing is already running for ${root}.`);
+        } else if (status === 'skipped') {
+          setIndexingMsg('');
+          showSnack(`Skipped auto-index for ${root} (drive is removable, network, or busy copying).`);
+        } else if (status === 'error') {
+          setIndexingMsg('');
+          showSnack(`Could not start indexing for ${root}.`);
+        }
+      } catch (e) {
+        setIndexingMsg('');
+        showSnack(`Index failed: ${String(e)}`);
+      }
+    },
+    [showSnack]
+  );
+
   const executeSearch = useCallback(async (query: string, root: string, liveDir: string, fromAuto = false) => {
     const q = query.trim();
     if (!q) return;
@@ -1376,7 +1398,7 @@ export const App: React.FC = () => {
                                 className="inline-link"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void api.buildIndex(d.root);
+                                  void triggerIndexRefresh(d.root, true);
                                 }}
                               >
                                 {d.indexed ? 'Refresh' : 'Full index'}
@@ -1622,11 +1644,17 @@ export const App: React.FC = () => {
                     )}
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <button className="inline-link" onClick={() => void api.refreshSmartIndex(activeTab.searchRoot)}>
+                    <button
+                      className="inline-link"
+                      onClick={() => void triggerIndexRefresh(activeTab.searchRoot, searchMeta.hasFull)}
+                    >
                       Refresh index
                     </button>
                     {!searchMeta.hasFull && (
-                      <button className="inline-link" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
+                      <button
+                        className="inline-link"
+                        onClick={() => void triggerIndexRefresh(activeTab.searchRoot, true)}
+                      >
                         {searchMeta.isOS ? 'Search full C:\\' : 'Full index'}
                       </button>
                     )}
@@ -1660,11 +1688,18 @@ export const App: React.FC = () => {
                         : `Nothing matched "${activeTab.searchQuery}" under ${activeTab.searchRoot}. If this file or folder is new, refresh the index.`}
                     </p>
                     <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-                      <button className="cmd-btn primary" onClick={() => void api.refreshSmartIndex(activeTab.searchRoot)}>
-                        Refresh index
+                      <button
+                        className="cmd-btn primary"
+                        disabled={Boolean(indexingMsg) || searchMeta.autoRefreshing}
+                        onClick={() => void triggerIndexRefresh(activeTab.searchRoot, searchMeta.hasFull)}
+                      >
+                        {indexingMsg || searchMeta.autoRefreshing ? 'Refreshing...' : 'Refresh index'}
                       </button>
                       {!searchMeta.hasFull && (
-                        <button className="cmd-btn outlined" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
+                        <button
+                          className="cmd-btn outlined"
+                          onClick={() => void triggerIndexRefresh(activeTab.searchRoot, true)}
+                        >
                           {searchMeta.isOS ? 'Build full C:\\ index' : 'Build full index'}
                         </button>
                       )}
