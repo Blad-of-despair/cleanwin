@@ -29,6 +29,11 @@ func TestSearchMultiTermAndFilters(t *testing.T) {
 	if res.TotalMatches != 1 || res.Hits[0].Name != "report-final-2027.pdf" {
 		t.Fatalf("unexpected search result: %+v", res)
 	}
+
+	empty := Search(tree, SearchOptions{Query: "does-not-exist-anywhere"})
+	if empty.TotalMatches != 0 || empty.Hits == nil || len(empty.Hits) != 0 {
+		t.Fatalf("expected non-nil empty slice for zero matches, got %#v", empty)
+	}
 }
 
 func TestCategorizeConservesExactBytes(t *testing.T) {

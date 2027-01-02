@@ -187,10 +187,11 @@ interface SearchTableProps {
 export const SearchTable: React.FC<SearchTableProps> = ({ hits, selected, onSelect, onOpenHit, onHitContextMenu }) => {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(520);
+  const safeHits = Array.isArray(hits) ? hits : [];
 
   const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-  const endIdx = Math.min(hits.length, Math.ceil((scrollTop + viewportH) / ROW_HEIGHT) + OVERSCAN);
-  const slice = hits.slice(startIdx, endIdx);
+  const endIdx = Math.min(safeHits.length, Math.ceil((scrollTop + viewportH) / ROW_HEIGHT) + OVERSCAN);
+  const slice = safeHits.slice(startIdx, endIdx);
 
   return (
     <div className="table-wrap">
@@ -207,7 +208,7 @@ export const SearchTable: React.FC<SearchTableProps> = ({ hits, selected, onSele
           if (el.clientHeight !== viewportH) setViewportH(el.clientHeight);
         }}
       >
-        <div style={{ height: hits.length * ROW_HEIGHT, position: 'relative' }}>
+        <div style={{ height: safeHits.length * ROW_HEIGHT, position: 'relative' }}>
           {slice.map((hit, offset) => {
             const idx = startIdx + offset;
             const ext = hit.is_dir ? '' : hit.name.slice(hit.name.lastIndexOf('.')).toLowerCase();

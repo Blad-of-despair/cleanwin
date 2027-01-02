@@ -307,7 +307,7 @@ export const App: React.FC = () => {
     setDirLoading(true);
     try {
       const items = await api.listDir(path);
-      setDirItems(items);
+      setDirItems(Array.isArray(items) ? items : []);
     } catch (e) {
       setDirItems([]);
       setDirError(String(e));
@@ -321,7 +321,7 @@ export const App: React.FC = () => {
     setDirLoading(true);
     try {
       const items = await api.listShellFolder(shellPath);
-      setDirItems(items);
+      setDirItems(Array.isArray(items) ? items : []);
     } catch (e) {
       setDirItems([]);
       setDirError(String(e));
@@ -495,11 +495,16 @@ export const App: React.FC = () => {
     const root = activeTab.view === 'folder' ? driveRootOf(activeTab.path) : activeTab.searchRoot || 'C:\\';
     if (!q) return;
     navigate('search', root, q, root);
+    setSearchHits([]);
     setSearchMeta({ total: 0, ms: 0, error: '' });
     try {
       const res = await api.searchDrive(q, root, '', '', 300);
-      setSearchHits(res.hits);
-      setSearchMeta({ total: res.total_matches, ms: res.search_ms, error: '' });
+      setSearchHits(Array.isArray(res?.hits) ? res.hits : []);
+      setSearchMeta({
+        total: typeof res?.total_matches === 'number' ? res.total_matches : 0,
+        ms: typeof res?.search_ms === 'number' ? res.search_ms : 0,
+        error: '',
+      });
     } catch (e) {
       setSearchHits([]);
       setSearchMeta({ total: 0, ms: 0, error: String(e) });
@@ -1502,19 +1507,36 @@ export const App: React.FC = () => {
               </div>
             ) : (
               <>
-                <div style={{ padding: '8px 16px', fontSize: 12, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-subtle)' }}>
-                  {searchMeta.total.toLocaleString()} matches for <strong>{activeTab.searchQuery}</strong> under {activeTab.searchRoot} ({searchMeta.ms.toFixed(1)} ms)
+                <div style={{ padding: '8px 16px', fontSize: 12, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <span>
+                    {searchMeta.total.toLocaleString()} matches for <strong>{activeTab.searchQuery}</strong> under {activeTab.searchRoot} ({searchMeta.ms.toFixed(1)} ms)
+                  </span>
+                  <button className="inline-link" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
+                    Refresh index
+                  </button>
                 </div>
-                <SearchTable
-                  hits={searchHits}
-                  selected={selected}
-                  onSelect={handleSelect}
-                  onOpenHit={(hit) => {
-                    if (hit.is_dir) navigate('folder', hit.path);
-                    else void api.openPath(hit.path);
-                  }}
-                  onHitContextMenu={(e, hit) => openFileMenu(e, { path: hit.path, name: hit.name, is_dir: hit.is_dir })}
-                />
+                {searchHits.length === 0 ? (
+                  <div className="empty-state">
+                    <h3>No matches in index</h3>
+                    <p>
+                      Nothing matched &ldquo;{activeTab.searchQuery}&rdquo; in the current index for {activeTab.searchRoot}. If this file or folder is new, refresh the index to pick it up.
+                    </p>
+                    <button className="cmd-btn primary" onClick={() => void api.buildIndex(activeTab.searchRoot)}>
+                      Refresh index for {activeTab.searchRoot}
+                    </button>
+                  </div>
+                ) : (
+                  <SearchTable
+                    hits={searchHits}
+                    selected={selected}
+                    onSelect={handleSelect}
+                    onOpenHit={(hit) => {
+                      if (hit.is_dir) navigate('folder', hit.path);
+                      else void api.openPath(hit.path);
+                    }}
+                    onHitContextMenu={(e, hit) => openFileMenu(e, { path: hit.path, name: hit.name, is_dir: hit.is_dir })}
+                  />
+                )}
               </>
             ))}
 

@@ -50,7 +50,7 @@ func Search(tree *scanner.Tree, opts SearchOptions) SearchResult {
 		limit = 50
 	}
 
-	var hits []SearchHit
+	hits := make([]SearchHit, 0)
 	total := 0
 
 	for i := 1; i < len(tree.Nodes); i++ {
